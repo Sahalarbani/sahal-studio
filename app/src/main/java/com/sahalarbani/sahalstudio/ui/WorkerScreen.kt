@@ -1,0 +1,151 @@
+package com.sahalarbani.sahalstudio.ui
+
+import android.content.Intent
+import android.net.Uri
+import android.webkit.WebSettings
+import android.webkit.WebView
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.core.content.FileProvider
+import com.sahalarbani.sahalstudio.render.RenderJob
+import com.sahalarbani.sahalstudio.render.RenderResult
+import com.sahalarbani.sahalstudio.render.SceneRenderer
+import kotlinx.coroutines.launch
+import java.io.File
+
+@Composable
+fun WorkerScreen() {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var status by remember { mutableStateOf("Siap. Adegan tes desa senja 9,5 detik.") }
+    var progress by remember { mutableStateOf(0f) }
+    var rendering by remember { mutableStateOf(false) }
+    var result by remember { mutableStateOf<RenderResult?>(null) }
+    var sceneName by remember { mutableStateOf("tes-desa-senja.html") }
+    var sceneFile by remember { mutableStateOf<File?>(null) }
+    val webView = remember {
+        WebView(context).apply {
+            settings.javaScriptEnabled = true
+            settings.allowFileAccess = true
+            settings.domStorageEnabled = true
+            settings.cacheMode = WebSettings.LOAD_NO_CACHE
+            setLayerType(android.view.View.LAYER_TYPE_HARDWARE, null)
+        }
+    }
+
+    fun bundledScene(): File {
+        val dir = File(context.filesDir, "scenes").apply { mkdirs() }
+        for (name in listOf("tes-desa-senja.html", "three.module.js")) {
+            val out = File(dir, name)
+            context.assets.open("scene/$name").use { input ->
+                out.outputStream().use { input.copyTo(it) }
+            }
+        }
+        return File(dir, "tes-desa-senja.html")
+    }
+
+    val importer = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
+        if (uri != null) {
+            scope.launch {
+                try {
+                    val dir = File(context.filesDir, "scenes").apply { mkdirs() }
+                    val name = "adegan-impor.html"
+                    val out = File(dir, name)
+                    context.contentResolver.openInputStream(uri)?.use { input ->
+                        out.outputStream().use { input.copyTo(it) }
+                    } ?: error("berkas tidak terbaca")
+                    // three.module.js disalin di samping adegan impor
+                    context.assets.open("scene/three.module.js").use { input ->
+                        File(dir, "three.module.js").outputStream().use { input.copyTo(it) }
+                    }
+                    sceneFile = out; sceneName = name
+                    status = "Adegan impor siap dirender."
+                } catch (e: Exception) {
+                    status = "Impor gagal: ${e.message}"
+                }
+            }
+        }
+    }
+
+    Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background).padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Card(shape = RoundedCornerShape(20.dp),
+            colors = CardDefaults.cardColors(containerColor = BiruIos)) {
+            Column(Modifier.fillMaxWidth().padding(20.dp)) {
+                Text("Sahal Studio", color = Color.White, fontSize = 26.sp, fontWeight = FontWeight.Bold)
+                Text("Pekerja render GPU · v1.0.0", color = Color.White.copy(alpha = .85f), fontSize = 14.sp)
+            }
+        }
+        Card(shape = RoundedCornerShape(16.dp),
+            colors = CardDefaults.cardColors(containerColor = Color.White)) {
+            Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("Pratinjau adegan", fontWeight = FontWeight.SemiBold)
+                AndroidView(factory = { webView },
+                    modifier = Modifier.fillMaxWidth().height(420.dp))
+                Text(sceneName, fontSize = 13.sp, color = Color.Gray)
+            }
+        }
+        if (rendering || progress > 0f) {
+            LinearProgressIndicator(progress = { progress }, modifier = Modifier.fillMaxWidth())
+        }
+        Text(status, fontSize = 14.sp)
+        Button(onClick = {
+            if (rendering) return@Button
+            rendering = true; result = null; progress = 0f
+            scope.launch {
+                try {
+                    val file = sceneFile ?: bundledScene()
+                    val renderer = SceneRenderer(webView)
+                    status = "Memuat adegan..."
+                    renderer.loadScene(file)
+                    val job = RenderJob(sceneFile = sceneName)
+                    val outDir = File(context.getExternalFilesDir(null), "renders")
+                    val r = renderer.render(job, outDir) { done, total ->
+                        progress = done.toFloat() / total
+                        status = "Render $done dari $total frame"
+                    }
+                    result = r
+                    status = "Selesai: ${r.frames} frame, " +
+                        String.format("%.1f", r.fps) + " fps, " +
+                        String.format("%.1f", r.elapsedSec) + " detik, " +
+                        String.format("%.2f", r.sizeBytes / 1048576.0) + " MB, " +
+                        r.samples + " sampel"
+                } catch (e: Exception) {
+                    status = "Render gagal: ${e.message}"
+                } finally { rendering = false }
+            }
+        }, enabled = !rendering, modifier = Modifier.fillMaxWidth().height(52.dp),
+            shape = RoundedCornerShape(14.dp)) {
+            Text(if (rendering) "Merender..." else "Render video tes · 228 frame")
+        }
+        OutlinedButton(onClick = { importer.launch(arrayOf("text/html", "*/*")) },
+            enabled = !rendering, modifier = Modifier.fillMaxWidth().height(48.dp),
+            shape = RoundedCornerShape(14.dp)) {
+            Text("Impor file adegan")
+        }
+        result?.let { r ->
+            OutlinedButton(onClick = {
+                val uri = FileProvider.getUriForFile(context,
+                    context.packageName + ".provider", File(r.filePath))
+                context.startActivity(Intent(Intent.ACTION_VIEW).apply {
+                    setDataAndType(uri, "video/mp4")
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                })
+            }, modifier = Modifier.fillMaxWidth().height(48.dp), shape = RoundedCornerShape(14.dp)) {
+                Text("Putar hasil")
+            }
+        }
+    }
+}
