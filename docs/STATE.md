@@ -28,3 +28,13 @@ Bug timestamp ketemu dari ffprobe hasil HP v1.0.1: MP4 durasi 101 dtk
 bukan 9,5 (PTS jam dinding, itu sebab 19-22 MB). Encoder kini EGL/GLES
 dengan eglPresentationTimeANDROID per frame + bitrate 4 Mbps CBR.
 Belum terbukti HP: fps, mode capture, renderer string, durasi/ukuran.
+In-app update v1.0.3: cek rilis GitHub saat buka + tombol Cek/Unduh &
+pasang update, unduh APK ke cache/updates, installer intent FileProvider.
+Cek DevMCP 2027-01-01 04:44 WIB: health ok v0.7.6, Sahal Studio v1.0.2
+terpasang dan berjalan, Helio G35 Optimizer v3.5.1 aktif, game_list.txt
+kosong (Sahal Studio tidak terdaftar), log optimizer mode Balanced CPU
+capped 1.75/1.40GHz, scaling_max_freq terbaca 1750000 saat cek. Jadi
+seek 327ms v1.0.2 ikut kena cap Balanced, terbukti dari log+sysfs.
+Cara performance: tambah baris com.sahalarbani.sahalstudio ke
+/data/adb/modules/helio_g35_optimizer/game_list.txt (belum diubah,
+menunggu izin user).

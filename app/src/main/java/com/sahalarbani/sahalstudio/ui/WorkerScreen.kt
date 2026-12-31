@@ -25,7 +25,10 @@ import androidx.core.content.FileProvider
 import androidx.webkit.WebViewAssetLoader
 import com.sahalarbani.sahalstudio.render.RenderJob
 import com.sahalarbani.sahalstudio.render.RenderResult
+import com.sahalarbani.sahalstudio.BuildConfig
 import com.sahalarbani.sahalstudio.render.SceneRenderer
+import com.sahalarbani.sahalstudio.update.UpdateChecker
+import com.sahalarbani.sahalstudio.update.UpdateInfo
 import kotlinx.coroutines.launch
 import java.io.File
 
@@ -40,6 +43,9 @@ fun WorkerScreen() {
     var sceneName by remember { mutableStateOf("tes-desa-senja.html") }
     var diag by remember { mutableStateOf("Diagnostik GPU: memuat...") }
     var preview by remember { mutableStateOf<android.graphics.Bitmap?>(null) }
+    var update by remember { mutableStateOf<UpdateInfo?>(null) }
+    var updateStatus by remember { mutableStateOf("Update: belum dicek") }
+    var updating by remember { mutableStateOf(false) }
     var sceneFile by remember { mutableStateOf<File?>(null) }
     val scenesDir = remember { File(context.filesDir, "scenes").apply { mkdirs() } }
     val assetLoader = remember {
@@ -104,6 +110,11 @@ fun WorkerScreen() {
             renderer.loadScene(bundledScene())
             preview = renderer.previewBitmap(); diag = "GPU: " + renderer.diagnostics()
             status = "Pratinjau siap. Adegan tes desa senja 9,5 detik."
+            try {
+                val u = UpdateChecker.check(BuildConfig.VERSION_NAME)
+                update = u
+                updateStatus = if (u != null) "Update v${u.version} tersedia" else "Update: sudah versi terbaru"
+            } catch (e: Exception) { updateStatus = "Update: cek gagal (${e.message})" }
         } catch (e: Exception) {
             status = "Pratinjau gagal: ${e.message}"
         }
@@ -173,6 +184,33 @@ fun WorkerScreen() {
             enabled = !rendering, modifier = Modifier.fillMaxWidth().height(48.dp),
             shape = RoundedCornerShape(14.dp)) {
             Text("Impor file adegan")
+        }
+        Text(updateStatus, fontSize = 13.sp, color = Color.DarkGray)
+        OutlinedButton(onClick = {
+            if (updating) return@OutlinedButton
+            updating = true
+            scope.launch {
+                try {
+                    val u = update ?: UpdateChecker.check(BuildConfig.VERSION_NAME)
+                    if (u == null) { updateStatus = "Update: sudah versi terbaru v" + BuildConfig.VERSION_NAME }
+                    else {
+                        update = u
+                        updateStatus = "Mengunduh update v${u.version}..."
+                        val apk = UpdateChecker.download(context, u) { done, total ->
+                            updateStatus = "Mengunduh v${u.version}: " +
+                                (done / 1048576) + " dari " + (total / 1048576) + " MB"
+                        }
+                        updateStatus = "Unduhan selesai, membuka installer v${u.version}"
+                        UpdateChecker.install(context, apk)
+                    }
+                } catch (e: Exception) {
+                    updateStatus = "Update gagal: ${e.message}"
+                } finally { updating = false }
+            }
+        }, enabled = !updating && !rendering, modifier = Modifier.fillMaxWidth().height(48.dp),
+            shape = RoundedCornerShape(14.dp)) {
+            Text(if (updating) "Memproses update..." else
+                if (update != null) "Unduh & pasang update v${update!!.version}" else "Cek update")
         }
         result?.let { r ->
             OutlinedButton(onClick = {
