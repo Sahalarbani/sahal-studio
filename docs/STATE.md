@@ -123,3 +123,5 @@ dilewati MuxPlan; Kotlin non-UI kompilasi penuh lawan android.jar,
 WorkerScreen lolos cek tipe frontend (backend Compose butuh plugin
 Compose, hanya CI yang membuktikan). BELUM terbukti HP: server di
 perangkat, render adegan karakter, mux di MediaMuxer HP.
+
+v1.1.0 rilis: bagian 1,3,4,5,6 selesai lokal+CI; bagian 2 G35 tertunda DevMCP 530.
