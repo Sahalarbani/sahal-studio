@@ -28,9 +28,11 @@ import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 
 /**
- * Jalur capture prototipe: WebView GPU menggambar seek(t), canvas
- * dikembalikan sebagai data URL JPEG, didekode, digambar ke surface
- * encoder. Deterministik per frame; biaya readback ikut terukur di fps.
+ * Jalur capture: WebView GPU menggambar seek(t), canvas dikembalikan
+ * sebagai bytes JPEG biner lewat bridge toBlob (blob-bridge-540),
+ * didekode, digambar ke surface encoder. Deterministik per frame;
+ * biaya readback ikut terukur di fps. Mode dipilih dari probe nyata
+ * sebelum encode (bridge -> PixelCopy -> dataURL), bukan dari flag.
  *
  * Adegan TIDAK dimuat lewat file:// — script module (import three)
  * diblokir CORS dari origin file (terbukti v1.0.0: __ready tidak pernah
@@ -53,6 +55,8 @@ class SceneRenderer(
     private val pendingJpeg = mutableMapOf<Int, CompletableDeferred<ByteArray>>()
     private var bridgeIndex = -1
     var bridgeSupported = false; private set
+    /** Alasan bridge tidak terdaftar; dicatat ulang di log render. */
+    var bridgeError: String? = null; private set
     var lastPixelCopyResult = -99; private set
 
     private fun record(msg: String) {
@@ -62,28 +66,7 @@ class SceneRenderer(
     }
 
     init {
-        if (WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) {
-            try {
-                WebViewCompat.addWebMessageListener(webView, "sahalCapture",
-                    setOf("*")) { _, message, _, _, _ ->
-                    when (message.type) {
-                        WebMessageCompat.TYPE_STRING -> {
-                            val d = message.data ?: ""
-                            if (d.startsWith("idx:")) bridgeIndex = d.drop(4).toIntOrNull() ?: -1
-                            else if (d.startsWith("err:"))
-                                pendingJpeg.remove(d.drop(4).toIntOrNull() ?: -1)
-                                    ?.completeExceptionally(IllegalStateException("toBlob gagal"))
-                        }
-                        WebMessageCompat.TYPE_ARRAY_BUFFER -> {
-                            val bytes = message.arrayBuffer
-                            pendingJpeg.remove(bridgeIndex)?.complete(bytes)
-                            bridgeIndex = -1
-                        }
-                    }
-                }
-                bridgeSupported = true
-            } catch (e: Exception) { record("bridge capture tidak tersedia: ${e.message}") }
-        }
+        registerBridge()
         webView.webChromeClient = object : WebChromeClient() {
             override fun onConsoleMessage(message: ConsoleMessage): Boolean {
                 val level = message.messageLevel()
@@ -97,8 +80,58 @@ class SceneRenderer(
         }
     }
 
+    /**
+     * Daftarkan listener bridge sebagai pemilik tunggal nama sahalCapture.
+     *
+     * Akar v1.0.5 di HP (log: fallback dataurl-fallback, seek 183ms):
+     * SceneRenderer dibuat berkali-kali di WebView yang sama (pratinjau
+     * saat aplikasi dibuka, impor, lalu render) dan tiap instance
+     * mendaftarkan listener bernama sama. Instance render tidak pernah
+     * jadi pemilik bridge yang bekerja, bridgeSupported tetap false,
+     * dan kegagalannya tidak terlihat karena record() di init tertimpa
+     * status berikutnya lalu errors.clear() di loadScene menghapusnya.
+     * Probe verifikasi gerak sesudah itu hanya menguji PixelCopy, jadi
+     * mode terkunci ke dataurl-fallback dan bridge tidak pernah dicoba.
+     *
+     * Perbaikan: lepas listener lama sebelum mendaftar (instance
+     * terakhir selalu pemilik), dan simpan alasan gagal di bridgeError
+     * supaya selalu tercatat di log render, tidak diam-diam dataURL.
+     */
+    private fun registerBridge() {
+        if (!WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) {
+            bridgeError = "WEB_MESSAGE_LISTENER tidak didukung WebView ini"
+            return
+        }
+        try {
+            try {
+                WebViewCompat.removeWebMessageListener(webView, "sahalCapture")
+            } catch (_: Exception) { /* belum ada listener lama */ }
+            WebViewCompat.addWebMessageListener(webView, "sahalCapture",
+                setOf("*")) { _, message, _, _, _ ->
+                when (message.type) {
+                    WebMessageCompat.TYPE_STRING -> {
+                        val d = message.data ?: ""
+                        if (d.startsWith("idx:")) bridgeIndex = d.drop(4).toIntOrNull() ?: -1
+                        else if (d.startsWith("err:"))
+                            pendingJpeg.remove(d.drop(4).toIntOrNull() ?: -1)
+                                ?.completeExceptionally(IllegalStateException("toBlob gagal"))
+                    }
+                    WebMessageCompat.TYPE_ARRAY_BUFFER -> {
+                        val bytes = message.arrayBuffer
+                        pendingJpeg.remove(bridgeIndex)?.complete(bytes)
+                        bridgeIndex = -1
+                    }
+                }
+            }
+            bridgeSupported = true
+        } catch (e: Exception) {
+            bridgeError = "${e.javaClass.simpleName}: ${e.message}"
+        }
+    }
+
     suspend fun loadScene(file: File) {
         errors.clear()
+        bridgeError?.let { record("bridge capture tidak terdaftar: $it") }
         val url = "https://appassets.androidplatform.net/scenes/" + file.name
         val done = suspendCancellableCoroutine<Boolean> { cont ->
             webView.webViewClient = object : WebViewClient() {
@@ -225,6 +258,35 @@ class SceneRenderer(
         return pixelCopyAsync(dest).await()
     }
 
+    /**
+     * Satu capture bridge nyata: seek + toBlob async, tunggu bytes JPEG
+     * biner sampai. Null bila JS menolak (objek bridge tidak ada di
+     * halaman), toBlob gagal, atau timeout — alasannya di bridgeProbeNote.
+     * Indeks probe negatif supaya tidak tabrakan indeks frame render.
+     */
+    private var bridgeProbeNote = ""
+    private suspend fun bridgeCapture(t: Double, idx: Int): ByteArray? {
+        bridgeProbeNote = ""
+        val deferred = CompletableDeferred<ByteArray>()
+        pendingJpeg[idx] = deferred
+        val raw = eval("window.__seekCapture($t,$idx)")
+        if (!raw.contains("ok")) {
+            pendingJpeg.remove(idx)
+            bridgeProbeNote = "JS menolak capture bridge ($raw), objek sahalCapture=" +
+                eval("typeof window.sahalCapture")
+            return null
+        }
+        val bytes = try {
+            withTimeoutOrNull(4000) { deferred.await() }
+        } catch (e: Exception) {
+            bridgeProbeNote = "toBlob gagal: ${e.message}"; null
+        }
+        if (bytes == null && bridgeProbeNote.isEmpty())
+            bridgeProbeNote = "timeout 4 dtk menunggu bytes bridge"
+        if (bytes == null) pendingJpeg.remove(idx)
+        return bytes
+    }
+
     private class FrameItem(val frame: Int, val t: Double, val bitmap: Bitmap,
         val copyDone: Deferred<Boolean>?, val dataUrl: String?, val captureStartNs: Long,
         val jpeg: Deferred<ByteArray>? = null)
@@ -242,29 +304,60 @@ class SceneRenderer(
         val encoder = Encoder(job, tmp)
         val startNs = System.nanoTime()
         var seekNs = 0L; var captureNs = 0L; var encodeNs = 0L
-        var mode = "pixelcopy-540-pipa"
+        var mode = "dataurl-fallback"
         val capW = 540; val capH = 960
+        val mid = job.totalFrames / 2
         // --- verifikasi gerak sebelum encode: frame 0 vs tengah ---
-        val probe = Bitmap.createBitmap(capW, capH, Bitmap.Config.ARGB_8888)
-        try {
-            val ok0 = seekAndCapture(job.frameTime(0), probe)
-            val hash0 = frameHash(probe); val bright0 = brightness(probe)
-            val mid = job.totalFrames / 2
-            val okMid = seekAndCapture(job.frameTime(mid), probe)
-            val hashMid = frameHash(probe)
-            when {
-                !ok0 || !okMid || bright0 < 30 -> {
-                    mode = if (bridgeSupported) "blob-bridge-540" else "dataurl-fallback"
-                    record("verifikasi gerak: PixelCopy gagal/hitam (kode $lastPixelCopyResult, " +
-                        "terang $bright0), fallback $mode")
+        // Urutan probe: bridge dulu (jalur utama, seek hanya renderFrame
+        // + mulai toBlob async), lalu PixelCopy, terakhir dataURL.
+        // Mode hanya dikunci oleh bukti bytes/piksel probe itu sendiri,
+        // bukan flag registrasi — v1.0.5 terkunci dataURL karena probe
+        // tidak pernah mencoba bridge sama sekali.
+        record("capture bridge: " + (if (bridgeSupported) "listener terdaftar, probe dimulai"
+            else "tidak terdaftar (${bridgeError ?: "alasan tidak diketahui"})"))
+        var bridgeNote = bridgeError ?: "tidak dicoba"
+        if (bridgeSupported) {
+            val b0 = bridgeCapture(job.frameTime(0), -1)
+            val bMid = if (b0 != null) bridgeCapture(job.frameTime(mid), -2) else null
+            if (b0 != null && bMid != null) {
+                val bmp0 = BitmapFactory.decodeByteArray(b0, 0, b0.size)
+                val bmpMid = BitmapFactory.decodeByteArray(bMid, 0, bMid.size)
+                if (bmp0 != null && bmpMid != null) {
+                    val bright0 = brightness(bmp0)
+                    val hash0 = frameHash(bmp0); val hashMid = frameHash(bmpMid)
+                    if (bright0 >= 30 && hash0 != hashMid) {
+                        mode = "blob-bridge-540"
+                        record("verifikasi gerak lolos via blob-bridge-540: bytes frame0=" +
+                            "${b0.size} tengah=${bMid.size}, terang $bright0, hash beda")
+                    } else bridgeNote = "probe bridge hitam/diam (terang $bright0, " +
+                        "hash ${if (hash0 == hashMid) "identik" else "beda"})"
+                    bmp0.recycle(); bmpMid.recycle()
+                } else bridgeNote = "bytes bridge gagal didekode JPEG"
+            } else bridgeNote = bridgeProbeNote.ifEmpty { "probe bridge gagal" }
+            if (mode != "blob-bridge-540")
+                record("probe blob-bridge gagal: $bridgeNote, coba PixelCopy")
+        }
+        if (mode != "blob-bridge-540") {
+            val probe = Bitmap.createBitmap(capW, capH, Bitmap.Config.ARGB_8888)
+            try {
+                val ok0 = seekAndCapture(job.frameTime(0), probe)
+                val hash0 = frameHash(probe); val bright0 = brightness(probe)
+                val okMid = seekAndCapture(job.frameTime(mid), probe)
+                val hashMid = frameHash(probe)
+                when {
+                    !ok0 || !okMid || bright0 < 30 -> record(
+                        "verifikasi gerak: PixelCopy gagal/hitam (kode $lastPixelCopyResult, " +
+                            "terang $bright0), fallback dataurl-fallback (bridge: $bridgeNote)")
+                    hash0 == hashMid -> record(
+                        "verifikasi gerak: frame 0 dan tengah identik (diam), " +
+                            "fallback dataurl-fallback (bridge: $bridgeNote)")
+                    else -> {
+                        mode = "pixelcopy-540-pipa"
+                        record("verifikasi gerak lolos: frame 0 != tengah, mode pixelcopy-540-pipa")
+                    }
                 }
-                hash0 == hashMid -> {
-                    mode = if (bridgeSupported) "blob-bridge-540" else "dataurl-fallback"
-                    record("verifikasi gerak: frame 0 dan tengah identik (diam), fallback $mode")
-                }
-                else -> record("verifikasi gerak lolos: frame 0 != tengah, mode pixelcopy pipa")
-            }
-        } finally { probe.recycle() }
+            } finally { probe.recycle() }
+        }
 
         val pool = Channel<Bitmap>(3)
         repeat(3) { pool.trySend(Bitmap.createBitmap(capW, capH, Bitmap.Config.ARGB_8888)) }
@@ -280,7 +373,10 @@ class SceneRenderer(
                             var mark = System.nanoTime()
                             val bmp: Bitmap
                             if (item.jpeg != null || item.dataUrl != null) {
-                                val bytes = item.jpeg?.await() ?: Base64.decode(
+                                val bytes = item.jpeg?.let {
+                                    withTimeoutOrNull(15000) { it.await() }
+                                        ?: error("frame ${item.frame} bytes bridge timeout 15 dtk (mode $mode)")
+                                } ?: Base64.decode(
                                     item.dataUrl!!.substring(item.dataUrl.indexOf(',') + 1), Base64.DEFAULT)
                                 val decoded = BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
                                     ?: error("frame ${item.frame} gagal didekode")
@@ -360,7 +456,7 @@ class SceneRenderer(
         private const val CAPTURE_HELPER_JS =
             "window.__seekCapture=function(t,n){window.renderFrame(t);" +
             "var c=document.querySelector('canvas');" +
-            "if(!c||!window.sahalCapture)return 'no';" +
+            "if(!c)return 'no-canvas';if(!window.sahalCapture)return 'no-bridge';" +
             "c.toBlob(function(b){if(!b){window.sahalCapture.postMessage('err:'+n);return;}" +
             "b.arrayBuffer().then(function(buf){" +
             "window.sahalCapture.postMessage('idx:'+n);" +

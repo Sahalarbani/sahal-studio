@@ -61,6 +61,44 @@ function glowSprite(color,scale,opacity){
   cx.fillStyle=gr;cx.fillRect(0,0,128,128);
   const sp=new THREE.Sprite(new THREE.SpriteMaterial({map:new THREE.CanvasTexture(cv),transparent:true,opacity,depthWrite:false}));
   sp.scale.set(scale,scale,1);return sp;}
+// Glow rumah/lampion/kabel: dulu 87 Sprite = 87 draw call. Kini didaftarkan
+// lalu dijadikan 2 InstancedMesh quad billboard (statis + berkedip) dengan
+// tekstur gradien putih ditint instanceColor; posisi/skala dunia sama.
+const glowStatic=[],glowFlicker=[],glowMeshes=[];
+let glowFlickerMat=null;
+function addGlow(list,parent,x,y,z,scale,r,g,b){list.push({parent,x,y,z,scale,color:[r,g,b]});}
+function buildGlows(){
+  const cv=document.createElement('canvas');cv.width=cv.height=128;
+  const cx=cv.getContext('2d'),gr=cx.createRadialGradient(64,64,2,64,64,64);
+  gr.addColorStop(0,'rgba(255,255,255,.95)');gr.addColorStop(1,'rgba(0,0,0,0)');
+  cx.fillStyle=gr;cx.fillRect(0,0,128,128);
+  const tex=new THREE.CanvasTexture(cv);
+  // opacity material = opacity sprite lama x alfa tengah gradien lamanya
+  // (rumah .30x.55, lampion/kabel ~.55x.85) karena tekstur kini putih.
+  for(const [list,opacity] of [[glowStatic,.165],[glowFlicker,.50]]){
+    if(!list.length)continue;
+    const mat=new THREE.MeshBasicMaterial({map:tex,transparent:true,opacity,depthWrite:false,fog:false,side:THREE.DoubleSide});
+    if(list===glowFlicker)glowFlickerMat=mat;
+    const im=new THREE.InstancedMesh(new THREE.PlaneGeometry(1,1),mat,list.length);
+    im.frustumCulled=false;im.renderOrder=2;
+    const items=list.map((it,i)=>{
+      it.parent.updateWorldMatrix(true,false);
+      const pos=it.parent.localToWorld(new THREE.Vector3(it.x,it.y,it.z));
+      const ws=new THREE.Vector3();it.parent.getWorldScale(ws);
+      im.setColorAt(i,new THREE.Color(it.color[0],it.color[1],it.color[2]));
+      return{pos,scale:it.scale*ws.x};});
+    if(im.instanceColor)im.instanceColor.needsUpdate=true;
+    scene.add(im);glowMeshes.push({mesh:im,items});
+  }
+}
+const _gm=new THREE.Matrix4(),_gs=new THREE.Vector3();
+function updateGlows(){ // billboard: quad selalu menghadap kamera
+  for(const {mesh,items} of glowMeshes){
+    items.forEach((it,i)=>{_gs.set(it.scale,it.scale,1);
+      _gm.compose(it.pos,camera.quaternion,_gs);mesh.setMatrixAt(i,_gm);});
+    mesh.instanceMatrix.needsUpdate=true;
+  }
+}
 
 // ---------- karakter BER-RIG (pivot pinggul/bahu/kepala) ----------
 function character(expr){
@@ -99,8 +137,8 @@ function character(expr){
     const fore=new THREE.Group();fore.position.set(s*.15,-.48,.01);arm.add(fore);
     add(fore,cap(.115,.30),skin,s*.04,-.20,0,1,1,.88,0,0,s*.18);
     add(fore,sph(9,7),skin,s*.07,-.46,.02,.16,.19,.14);
-    for(let f=0;f<4;f++)add(fore,cap(.034,.05),f%2?skinD:skin,s*.07+(f-1.5)*.068,-.565,.10,1,1,1,.35,0,(f-1.5)*.05);
-    add(fore,cap(.038,.09),skin,s*-.04,-.52,.09,1,1,1,.2,0,s*.7);
+    for(let f=0;f<4;f++)add(fore,cap(.034,.05),f%2?skinD:skin,s*.07+(f-1.5)*.068,-.565,.10,1,1,1,.35,0,(f-1.5)*.05).castShadow=false;
+    add(fore,cap(.038,.09),skin,s*-.04,-.52,.09,1,1,1,.2,0,s*.7).castShadow=false;
     parts[s<0?'armL':'armR']=arm;parts[s<0?'foreL':'foreR']=fore;
   }
   const headG=new THREE.Group();headG.position.set(0,1.41,0);torso.add(headG);parts.head=headG;
@@ -119,12 +157,12 @@ function character(expr){
   const eyeY=(expr==='sad'?2.69:2.72)+HY;
   const eyeSY=expr==='surprise'?.14:expr==='enek'?.045:expr==='empty'?.075:.096;
   for(const s of[-1,1]){
-    const e=add(headG,sph(9,7),black,s*.225,eyeY,.475,.078,eyeSY,.030);e.userData.sy=eyeSY;eyes.push(e);
-    add(headG,sph(6,5),M(0xffffff),s*.225-.024,eyeY+.034,.502,.012,.017,.010);
+    const e=add(headG,sph(9,7),black,s*.225,eyeY,.475,.078,eyeSY,.030);e.userData.sy=eyeSY;e.castShadow=false;eyes.push(e);
+    add(headG,sph(6,5),M(0xffffff),s*.225-.024,eyeY+.034,.502,.012,.017,.010).castShadow=false;
     const browY=(expr==='surprise'?2.95:2.87)+HY;
     const browR=expr==='empty'?-s*.10:expr==='sad'?-s*.36:expr==='surprise'?-s*.18:expr==='enek'?s*.30:-s*.04;
-    add(headG,jitter(new THREE.BoxGeometry(.195,.055,.04),.005),black,s*.225,browY,.478,1,1,1,0,s*-.18,browR);
-    add(headG,sph(8,6),blushMat,s*.36,2.60+HY,.415,.115,.048,.02);
+    add(headG,jitter(new THREE.BoxGeometry(.195,.055,.04),.005),black,s*.225,browY,.478,1,1,1,0,s*-.18,browR).castShadow=false;
+    add(headG,sph(8,6),blushMat,s*.36,2.60+HY,.415,.115,.048,.02).castShadow=false;
   }
   const mouthM=M(0x6b4034);
   if(expr==='surprise'){add(headG,new THREE.TorusGeometry(.055,.018,5,12),mouthM,0,2.48+HY,.49);}
@@ -230,7 +268,7 @@ function house(x,z,ry,wall,roof,s=1){
     add(g,new THREE.BoxGeometry(.07,.95,.1),M(0x4a3020),wx,wy,1.94).castShadow=false;
     add(g,new THREE.BoxGeometry(.85,.07,.1),M(0x4a3020),wx,wy,1.94).castShadow=false;
   });
-  const gl=glowSprite('rgba(255,180,90,.55)',4.6,.30);gl.position.set(.6,1.6,2.6);g.add(gl);
+  addGlow(glowStatic,g,.6,1.6,2.6,4.6,1,.706,.353);
   return g;
 }
 const walls=[0xf0e0c8,0xe8d0b0,0xdcc8e0,0xf2d8c0,0xe4e8d8],roofs=[0x8a4438,0x6e3a44,0x94503a,0x5c4048];
@@ -274,7 +312,6 @@ for(const sx of[-3.35,3.35]){
 
 // tiang lampion menyala berderet + kabel melengkung antar tiang
 const lampMat=EM(0xff9a2e,3.2),poleMat=M(0x33302e,.8);
-const lampGlows=[];
 function lantern(x,z,withLight){
   const g=new THREE.Group();g.position.set(x,0,z);scene.add(g);
   add(g,cyl(.07,.1,4.3,7),poleMat,0,2.15,0);
@@ -283,7 +320,7 @@ function lantern(x,z,withLight){
   add(g,cyl(.02,.02,.42,5),poleMat,lx,4.05,0).castShadow=false;
   const bulb=add(g,lathe([[.02,0],[.20,.10],[.27,.30],[.20,.52],[.02,.62]],10),lampMat,lx,3.18,0);
   bulb.castShadow=false;
-  const gl=glowSprite('rgba(255,166,60,.85)',2.0,.48);gl.position.set(lx,3.5,0);g.add(gl);lampGlows.push(gl);
+  addGlow(glowFlicker,g,lx,3.5,0,2.0,1,.651,.235);
   if(withLight){const p=new THREE.PointLight(0xffa64d,7,8.5,1.8);p.position.set(lx,3.5,0);g.add(p);}
   return g;
 }
@@ -293,15 +330,21 @@ for(let i=0;i<11;i++){
 }
 // kabel lampion melintang jalan (garis penuntun)
 const cableMat=new THREE.LineBasicMaterial({color:0x2a2028,transparent:true,opacity:.85});
+const cableSegs=[]; // semua kabel jadi satu LineSegments (7 draw call -> 1)
 for(let i=0;i<7;i++){
-  const z=6.8-i*8.6,pts=[];
-  for(let k=0;k<=16;k++){const u=k/16;pts.push(new THREE.Vector3(-3.1+6.2*u,4.62-Math.sin(u*Math.PI)*.55,z));}
-  scene.add(new THREE.Line(new THREE.BufferGeometry().setFromPoints(pts),cableMat));
+  const z=6.8-i*8.6;let prev=null;
+  for(let k=0;k<=16;k++){const u=k/16;
+    const p=new THREE.Vector3(-3.1+6.2*u,4.62-Math.sin(u*Math.PI)*.55,z);
+    if(prev)cableSegs.push(prev,p);prev=p;}
   for(let k=1;k<6;k++){const u=k/6;
     const b=add(scene,lathe([[.01,0],[.11,.07],[.15,.19],[.11,.32],[.01,.39]],8),lampMat,-3.1+6.2*u,4.18-Math.sin(u*Math.PI)*.55,z);
     b.castShadow=false;
-    const gl=glowSprite('rgba(255,176,80,.8)',1.5,.5);gl.position.set(-3.1+6.2*u,4.4-Math.sin(u*Math.PI)*.55,z);scene.add(gl);lampGlows.push(gl);
+    addGlow(glowFlicker,scene,-3.1+6.2*u,4.4-Math.sin(u*Math.PI)*.55,z,1.5,1,.690,.314);
   }
+}
+{
+  const g=new THREE.BufferGeometry().setFromPoints(cableSegs);
+  scene.add(new THREE.LineSegments(g,cableMat));
 }
 
 // kunang-kunang melayang
@@ -313,6 +356,38 @@ let fireflies,ffBase;
   const g=new THREE.BufferGeometry();g.setAttribute('position',new THREE.BufferAttribute(pos,3));
   fireflies=new THREE.Points(g,new THREE.PointsMaterial({color:0xffd98a,size:.085,transparent:true,opacity:.85,depthWrite:false}));
   scene.add(fireflies);
+}
+
+// ---------- gabung mesh statis sewarna (draw call 1062 -> ratusan) ----------
+// Semua mesh Lambert statis (rumah, pohon, pagar, lampion, batu, bercak,
+// rumput, gunung, tanah) digabung per material+flag bayangan jadi satu
+// mesh dengan transform dunia dibakar ke geometri. Geometri/material/
+// posisi persis sama, jadi frame tidak berubah; yang hilang hanya
+// overhead per-mesh. Karakter beranimasi tidak ikut (dibuat sesudah ini).
+buildGlows();
+{
+  scene.updateMatrixWorld(true);
+  const groups=new Map(),victims=[];
+  scene.traverse(o=>{
+    if(o.isMesh&&o.material.isMeshLambertMaterial&&!o.material.transparent){
+      const key=o.material.uuid+'/'+(o.castShadow?1:0)+'/'+(o.receiveShadow?1:0);
+      if(!groups.has(key))groups.set(key,{mat:o.material,cast:o.castShadow,recv:o.receiveShadow,pos:[],nor:[]});
+      const g=groups.get(key);
+      let geo=o.geometry.clone().applyMatrix4(o.matrixWorld);
+      if(geo.index)geo=geo.toNonIndexed();
+      const p=geo.attributes.position,n=geo.attributes.normal;
+      for(let i=0;i<p.count;i++){g.pos.push(p.getX(i),p.getY(i),p.getZ(i));g.nor.push(n.getX(i),n.getY(i),n.getZ(i));}
+      victims.push(o);
+    }});
+  for(const o of victims)o.parent.remove(o);
+  for(const g of groups.values()){
+    const geo=new THREE.BufferGeometry();
+    geo.setAttribute('position',new THREE.Float32BufferAttribute(g.pos,3));
+    geo.setAttribute('normal',new THREE.Float32BufferAttribute(g.nor,3));
+    const m=new THREE.Mesh(geo,g.mat);
+    m.castShadow=g.cast;m.receiveShadow=g.recv;m.frustumCulled=false;
+    scene.add(m);
+  }
 }
 
 // karakter A v3 jalan menyusuri jalan
@@ -378,7 +453,8 @@ function seek(t){window.__t0=performance.now();
       ffBase[i*3+2]+Math.cos(t*.9+i)*.4);
   }
   p.needsUpdate=true;
-  lampGlows.forEach((g,i)=>{g.material.opacity=.55+Math.sin(t*7+i*2.1)*.07;});
+  if(glowFlickerMat)glowFlickerMat.opacity=.50+Math.sin(t*7)*.06;
+  updateGlows();
   const _t1=performance.now();renderer.render(scene,camera);window.__timing={poseMs:_t1-window.__t0,renderMs:performance.now()-_t1};
 }
 if(new URLSearchParams(location.search).has('noshadow'))renderer.shadowMap.enabled=false;

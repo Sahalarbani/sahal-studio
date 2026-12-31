@@ -13,8 +13,8 @@ android {
         minSdk = 26
         targetSdk = 36
         // Canonical: MAJOR*10000 + MINOR*100 + PATCH
-        versionCode = 10005
-        versionName = "1.0.5"
+        versionCode = 10100
+        versionName = "1.1.0"
         vectorDrawables { useSupportLibrary = true }
     }
 

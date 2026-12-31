@@ -69,3 +69,57 @@ lalu tombol unduh ulang. Perbaikan: izin di manifest, cek izin ->
 setelan sumber tidak dikenal, berkas terunduh utuh dipakai ulang
 (tidak unduh berulang), verifikasi paket APK sebelum installer,
 keterangan installer masuk log. BELUM terbukti HP, jangan klaim fps.
+
+Perbaikan lokal BELUM RILIS (sesudah bukti HP v1.0.5: 5,3 fps, seek
+183ms renderMs 53, log fallback dataurl-fallback — blob-bridge tidak
+pernah kepakai): akar dari code, SceneRenderer dibuat berkali-kali di
+WebView sama (pratinjau/impor/render) dan tiap instance mendaftarkan
+WebMessageListener nama sama sahalCapture; instance render tidak jadi
+pemilik bridge, bridgeSupported false, kegagalan tertimpa status +
+errors.clear(), probe verifikasi gerak hanya menguji PixelCopy jadi
+mode terkunci dataURL. Perbaikan SceneRenderer: remove listener lama
+sebelum daftar (instance terakhir pemilik tunggal), alasan gagal
+disimpan bridgeError dan selalu masuk log, probe urutan bridge nyata
+(frame 0 vs tengah, bytes JPEG didekode+hash+terang, timeout 4 dtk)
+-> PixelCopy -> dataurl-fallback bernama + alasan rantai di log; mode
+blob-bridge-540 hanya bila probe bytes lolos. Konsumen timeout bytes
+15 dtk per frame. Seek jalur bridge = renderFrame + mulai toBlob
+async, target mendekati renderMs, BELUM terbukti HP.
+Adegan tes draw call offline (__diag headless SwiftShader): 1062 ->
+184 (t=0/2,5/9,4 semua 184). Mesh Lambert statis digabung per
+material+flag bayangan (rumah/pohon/pagar/lampion/batu/bercak/rumput),
+87 glow sprite jadi 2 InstancedMesh billboard, 7 kabel jadi 1
+LineSegments, jari/mata/alismu/blush karakter tidak cast shadow.
+Frame t=2,5 vs sebelum: 98,3% piksel beda <=8, mean diff 1,01;
+t=9,4 utuh. Segitiga naik 50,7k -> 80,5k karena mesh gabungan
+frustumCulled=false selalu digambar; calls yang jadi bottleneck CPU.
+
+Bagian 4+5+6 lokal BELUM RILIS (2027-01-01, tidak push/rilis, versi
+tetap 1.0.5; SceneRenderer.kt dan tes-desa-senja.html tidak disentuh):
+(4) Koneksi terima pekerjaan LAN+token: JobServer soket HTTP port 8777,
+token 36 heks dibuat di app (SharedPreferences privat), tampil+salin+
+ganti di UI, TIDAK ditulis ke log (menyimpang sadar dari "tampil di
+UI/log": log dibagikan untuk debug, token di log = bocor). Endpoint
+POST /job (JSON sceneHtml/sceneHtmlBase64+audioBase64 atau multipart
+scene+audio), GET /status, GET /result MP4, GET /health satu-satunya
+tanpa token; token salah 401+delay 300ms, sibuk 409, batas badan
+96MB/adegan 16MB/audio 64MB, satu pekerjaan sekali jalan, app harus di
+depan selama render. Sisa tunnel persis di README: pilih pola tunnel
+(Cloudflare/ngrok/relay polling, butuh akun user), foreground service,
+HTTPS LAN. (5) Rig resmi character.js (C wavy-user + P2) disalin jadi
+aset pustaka di samping tiap adegan seperti three; adegan contoh
+tes-karakter.html 6 dtk deterministik + tombol UI Tes karakter C+P2.
+(6) Audio mux: impor audio UI + audio pekerjaan, durasi render =
+durasi audio, AudioMuxer copy AAC utuh termasuk outro (priming PTS
+negatif dilewati, tanpa geser), interleave PTS, transcode AAC 128k
+bila copy tidak bisa, durasi hasil = audio.
+Verifikasi offline: 13 tes unit JVM lolos (JobProtocol 6, MuxPlan 5,
+RenderJob 2); server nyata di JVM ditembak curl (health 200 tanpa
+token, status/job tanpa token 401, job JSON+multipart 202, status
+done, result MP4 terunduh); node --check character.js + script
+tes-karakter; rig dieksekusi di node (C 48 mesh, P2 34 mesh, semua
+ekspresi/pose); ffprobe AAC membuktikan priming -23,22ms yang
+dilewati MuxPlan; Kotlin non-UI kompilasi penuh lawan android.jar,
+WorkerScreen lolos cek tipe frontend (backend Compose butuh plugin
+Compose, hanya CI yang membuktikan). BELUM terbukti HP: server di
+perangkat, render adegan karakter, mux di MediaMuxer HP.

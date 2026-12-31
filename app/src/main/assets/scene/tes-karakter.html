@@ -1,0 +1,104 @@
+<!doctype html><html><head><meta charset="utf-8"><link rel="icon" href="data:,"><style>
+html,body{margin:0;height:100%;overflow:hidden;background:#f4eee1}
+canvas{display:block;width:100vw;height:100vh}
+</style>
+<script type="importmap">{"imports":{"three":"./three.module.js"}}</script>
+</head><body>
+<script type="module">
+import * as THREE from 'three';
+import { createCharacter } from './character.js';
+
+// Adegan tes rig karakter resmi (Bagian 5): C (muka user wavy-user) +
+// P2 berjalan mendekati kamera, ekspresi berganti per segmen waktu.
+// Kontrak sama dengan adegan lain: renderFrame(t) deterministik murni
+// fungsi t (tanpa jam dinding, tanpa acak), __ready, __diag.
+const DUR = 6.0;
+const renderer = new THREE.WebGLRenderer({ antialias: false, preserveDrawingBuffer: true, powerPreference: 'high-performance' });
+renderer.setPixelRatio(1); renderer.setSize(540, 960, false);
+renderer.shadowMap.enabled = true; renderer.shadowMap.type = THREE.PCFShadowMap;
+renderer.toneMapping = THREE.NeutralToneMapping; renderer.toneMappingExposure = 1.12;
+document.body.appendChild(renderer.domElement);
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0xf2e7d3);
+scene.fog = new THREE.Fog(0xf2e7d3, 14, 34);
+const camera = new THREE.PerspectiveCamera(42, 720 / 1280, .1, 100);
+
+scene.add(new THREE.HemisphereLight(0xfff2df, 0xb8a88e, 1.0));
+const sun = new THREE.DirectionalLight(0xffe0b8, 2.2);
+sun.position.set(-3.5, 6, 4.5); sun.castShadow = true;
+sun.shadow.mapSize.set(1024, 1024);
+sun.shadow.camera.left = -5; sun.shadow.camera.right = 5;
+sun.shadow.camera.top = 6; sun.shadow.camera.bottom = -3;
+scene.add(sun);
+const fill = new THREE.PointLight(0xffffff, 6, 16, 1.6);
+fill.position.set(3, 3, 5); scene.add(fill);
+
+// tanah + jalan setapak, material Lambert murah seperti adegan tes desa
+const ground = new THREE.Mesh(new THREE.CircleGeometry(16, 40),
+  new THREE.MeshLambertMaterial({ color: 0xdcc9a4 }));
+ground.rotation.x = -Math.PI / 2; ground.receiveShadow = true; scene.add(ground);
+const path = new THREE.Mesh(new THREE.PlaneGeometry(2.6, 18),
+  new THREE.MeshLambertMaterial({ color: 0xcbb489 }));
+path.rotation.x = -Math.PI / 2; path.position.set(0, .01, -3);
+path.receiveShadow = true; scene.add(path);
+// pohon blob sederhana di kiri-kanan jalan (posisi tetap, bukan acak)
+const trunkMat = new THREE.MeshLambertMaterial({ color: 0x8a6844 });
+const leafMats = [0x93b47e, 0x7fa06c, 0xa9c48f].map(c =>
+  new THREE.MeshLambertMaterial({ color: c, flatShading: true }));
+[[-2.6, -1.5], [2.7, -2.6], [-3.1, -4.6], [3.2, -5.8], [-2.8, -7.6], [2.9, -8.8]]
+.forEach(([x, z], i) => {
+  const trunk = new THREE.Mesh(new THREE.CylinderGeometry(.09, .13, 1.1, 8), trunkMat);
+  trunk.position.set(x, .55, z); trunk.castShadow = true; scene.add(trunk);
+  const crown = new THREE.Mesh(new THREE.IcosahedronGeometry(.72, 1), leafMats[i % 3]);
+  crown.position.set(x, 1.55, z); crown.castShadow = true; scene.add(crown);
+});
+
+const c = createCharacter('c');
+const p2 = createCharacter('p2');
+scene.add(c.root); scene.add(p2.root);
+
+const clamp01 = v => Math.min(Math.max(v, 0), 1);
+const ease = u => u * u * (3 - 2 * u);
+
+function seek(t) {
+  window.__t0 = performance.now();
+  const tt = Math.min(Math.max(t, 0), DUR);
+  const u = clamp01(tt / DUR);
+  // berdua berjalan dari jauh mendekati kamera, berhenti di akhir
+  const z = -3.4 + ease(u) * 3.6;
+  const walking = u < .92;
+  const phase = tt * .85; // siklus langkah rig: sin(t*2pi)
+  for (const [rig, x, off] of [[c, -.72, 0], [p2, .72, .5]]) {
+    rig.root.position.set(x, 0, z);
+    rig.root.rotation.y = Math.sin(tt * .7 + off * 6) * .06;
+    if (walking) rig.setPose('walk', phase + off);
+    else rig.setPose('stand');
+  }
+  // ekspresi per segmen: senyum -> kaget -> sedih sebentar -> senyum
+  const expr = tt < 2.2 ? 'happy' : tt < 3.4 ? 'surprised' : tt < 4.6 ? 'sad' : 'happy';
+  c.setExpression(expr); p2.setExpression(expr);
+  // kamera dolly pelan mundur supaya mereka tetap utuh saat mendekat
+  camera.position.set(Math.sin(u * Math.PI) * .5, 2.05 + u * .25, 5.4 + u * 1.1);
+  camera.lookAt(0, 1.45, z * .55);
+  const _t1 = performance.now();
+  renderer.render(scene, camera);
+  window.__timing = { poseMs: _t1 - window.__t0, renderMs: performance.now() - _t1 };
+}
+window.__duration = DUR;
+window.__seek = seek;
+window.renderFrame = function (t) { seek(t); return 'ok'; };
+window.renderFrameDataUrl = function (t) { seek(t); return renderer.domElement.toDataURL('image/jpeg', 0.92); };
+window.__diag = function () {
+  const gl = renderer.getContext(); const ext = gl.getExtension('WEBGL_debug_renderer_info');
+  return {
+    renderer: ext ? gl.getParameter(ext.UNMASKED_RENDERER_WEBGL) : gl.getParameter(gl.RENDERER),
+    vendor: ext ? gl.getParameter(ext.UNMASKED_VENDOR_WEBGL) : gl.getParameter(gl.VENDOR),
+    maxTexture: gl.getParameter(gl.MAX_TEXTURE_SIZE),
+    calls: renderer.info.render.calls, triangles: renderer.info.render.triangles,
+    programs: renderer.info.programs ? renderer.info.programs.length : 0,
+    poseMs: window.__timing ? Math.round(window.__timing.poseMs) : -1,
+    renderMs: window.__timing ? Math.round(window.__timing.renderMs) : -1
+  };
+};
+window.__ready = true; seek(0);
+</script></body></html>
