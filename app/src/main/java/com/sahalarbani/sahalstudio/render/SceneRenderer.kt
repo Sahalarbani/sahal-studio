@@ -121,7 +121,12 @@ class SceneRenderer(
     private suspend fun pixelCopy(dest: Bitmap): Boolean =
         suspendCancellableCoroutine { cont ->
             try {
-                PixelCopy.request(webView, android.graphics.Rect(0, 0, webView.width, webView.height), dest,
+                val activity = webView.context as? android.app.Activity
+                    ?: throw IllegalStateException("bukan activity")
+                val loc = IntArray(2); webView.getLocationInWindow(loc)
+                val src = android.graphics.Rect(loc[0], loc[1],
+                    loc[0] + webView.width, loc[1] + webView.height)
+                PixelCopy.request(activity.window, src, dest,
                     PixelCopy.OnPixelCopyFinishedListener { result: Int ->
                         if (cont.isActive) cont.resume(result == PixelCopy.SUCCESS)
                     }, Handler(Looper.getMainLooper()))
