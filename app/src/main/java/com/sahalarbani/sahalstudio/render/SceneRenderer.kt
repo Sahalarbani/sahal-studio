@@ -75,8 +75,7 @@ class SceneRenderer(
                                     ?.completeExceptionally(IllegalStateException("toBlob gagal"))
                         }
                         WebMessageCompat.TYPE_ARRAY_BUFFER -> {
-                            val buf = message.arrayBuffer
-                            val bytes = ByteArray(buf.remaining()); buf.get(bytes)
+                            val bytes = message.arrayBuffer
                             pendingJpeg.remove(bridgeIndex)?.complete(bytes)
                             bridgeIndex = -1
                         }
@@ -161,7 +160,7 @@ class SceneRenderer(
             try {
                 // Overload View (bukan window+rect): rect window v1.0.3/1.0.4
                 // terbukti hitam di HP walau overlay sudah disembunyikan.
-                PixelCopy.request(webView, dest,
+                PixelCopy.request(webView, android.graphics.Rect(0, 0, webView.width, webView.height), dest,
                     PixelCopy.OnPixelCopyFinishedListener { result: Int ->
                         lastPixelCopyResult = result
                         if (cont.isActive) cont.resume(result == PixelCopy.SUCCESS)
@@ -202,7 +201,7 @@ class SceneRenderer(
     private fun pixelCopyAsync(dest: Bitmap): Deferred<Boolean> {
         val d = CompletableDeferred<Boolean>()
         try {
-            PixelCopy.request(webView, dest,
+            PixelCopy.request(webView, android.graphics.Rect(0, 0, webView.width, webView.height), dest,
                 PixelCopy.OnPixelCopyFinishedListener { r ->
                     lastPixelCopyResult = r
                     d.complete(r == PixelCopy.SUCCESS)
