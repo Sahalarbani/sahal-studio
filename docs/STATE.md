@@ -41,3 +41,14 @@ menunggu izin user).
 Menu log v1.0.3: status/diagnostik/error JS/timing/update masuk log
 tersimpan filesDir/app.log (maks 256KB, progres per frame tidak dicatat),
 tombol Lihat log, Salin log (clipboard), Hapus log.
+
+v1.0.4 dua-duanya perintah user 2027-01-01 05:15 WIB, dari audit video
+diam v1.0.3 (7,9 fps, hasil diam): (1) overlay pratinjau disembunyikan
+selama render supaya PixelCopy memotret WebView; verifikasi gerak sebelum
+encode hash frame 0 vs tengah, identik/gagal/hitam -> fallback dataURL +
+log; tunggu dua vsync sebelum capture. (2) Pipa GPU/CPU: produsen main
+seek+render GPU + mulai PixelCopy async, konsumen thread CPU menunggu
+capture + encode (EGL milik konsumen), pool+antrean bitmap 3 backpressure,
+PTS urut. Timing seek/capture/encode tetap di log; capture kini termasuk
+waktu antre copy selesai. Target hitungan log v1.0.3 seek67 capture47
+encode10 mendekati tahap terlambat, BELUM terbukti HP, jangan klaim fps.

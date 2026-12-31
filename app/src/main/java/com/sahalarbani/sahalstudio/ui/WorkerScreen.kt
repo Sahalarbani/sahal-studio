@@ -139,7 +139,7 @@ fun WorkerScreen() {
             colors = CardDefaults.cardColors(containerColor = BiruIos)) {
             Column(Modifier.fillMaxWidth().padding(20.dp)) {
                 Text("Sahal Studio", color = Color.White, fontSize = 26.sp, fontWeight = FontWeight.Bold)
-                Text("Pekerja render GPU · v1.0.3", color = Color.White.copy(alpha = .85f), fontSize = 14.sp)
+                Text("Pekerja render GPU · v" + BuildConfig.VERSION_NAME, color = Color.White.copy(alpha = .85f), fontSize = 14.sp)
             }
         }
         Card(shape = RoundedCornerShape(16.dp),
@@ -148,7 +148,7 @@ fun WorkerScreen() {
                 Text("Pratinjau adegan", fontWeight = FontWeight.SemiBold)
                 Box(Modifier.fillMaxWidth().height(420.dp)) {
                     AndroidView(factory = { webView }, modifier = Modifier.fillMaxSize())
-                    preview?.let { bmp ->
+                    if (!rendering) preview?.let { bmp ->
                         Image(bitmap = bmp.asImageBitmap(), contentDescription = "Pratinjau adegan",
                             modifier = Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
                     }

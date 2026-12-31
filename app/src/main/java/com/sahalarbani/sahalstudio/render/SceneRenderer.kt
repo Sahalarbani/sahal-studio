@@ -17,6 +17,8 @@ import android.webkit.WebResourceResponse
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.webkit.WebViewAssetLoader
+import kotlinx.coroutines.*
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.suspendCancellableCoroutine
 import java.io.File
 import kotlin.coroutines.resume
@@ -146,6 +148,53 @@ class SceneRenderer(
         Choreographer.getInstance().postFrameCallback { if (cont.isActive) cont.resume(Unit) }
     }
 
+    /** Hash sampel piksel untuk verifikasi gerak (frame 0 vs tengah). */
+    private fun frameHash(b: Bitmap): Long {
+        var h = 1125899906842597L
+        var y = 8
+        while (y < b.height) { var x = 8
+            while (x < b.width) { h = h * 31 + b.getPixel(x, y); x += 24 }
+            y += 24 }
+        return h
+    }
+    private fun brightness(b: Bitmap): Int {
+        var sum = 0
+        for (y in intArrayOf(b.height/4, b.height/2, b.height*3/4))
+            for (x in intArrayOf(b.width/4, b.width/2, b.width*3/4))
+                sum += android.graphics.Color.red(b.getPixel(x, y))
+        return sum
+    }
+    /** Mulai PixelCopy async; selesai belakangan, produsen boleh seek frame berikut. */
+    private fun pixelCopyAsync(dest: Bitmap): Deferred<Boolean> {
+        val d = CompletableDeferred<Boolean>()
+        try {
+            val activity = webView.context as? android.app.Activity
+                ?: throw IllegalStateException("bukan activity")
+            val loc = IntArray(2); webView.getLocationInWindow(loc)
+            val src = android.graphics.Rect(loc[0], loc[1],
+                loc[0] + webView.width, loc[1] + webView.height)
+            PixelCopy.request(activity.window, src, dest,
+                PixelCopy.OnPixelCopyFinishedListener { r ->
+                    d.complete(r == PixelCopy.SUCCESS)
+                }, Handler(Looper.getMainLooper()))
+        } catch (e: Exception) { d.complete(false) }
+        return d
+    }
+    private suspend fun seekAndCapture(t: Double, dest: Bitmap): Boolean {
+        eval("window.renderFrame($t)")
+        webView.invalidate(); nextFrame(); nextFrame() // dua vsync
+        return pixelCopyAsync(dest).await()
+    }
+
+    private class FrameItem(val frame: Int, val t: Double, val bitmap: Bitmap,
+        val copyDone: Deferred<Boolean>?, val dataUrl: String?, val captureStartNs: Long)
+
+    /**
+     * Pipa GPU/CPU: produsen (main) seek+render GPU lalu memulai capture,
+     * konsumen (thread CPU) menunggu capture selesai + encode frame
+     * sebelumnya. Antrean+pool bitmap 3 = backpressure, urutan PTS tetap
+     * karena konsumen memproses berurutan.
+     */
     suspend fun render(job: RenderJob, outDir: File, onProgress: (Int, Int) -> Unit): RenderResult {
         outDir.mkdirs()
         val tmp = File(outDir, job.outputName() + ".tmp.mp4")
@@ -153,66 +202,98 @@ class SceneRenderer(
         val encoder = Encoder(job, tmp)
         val startNs = System.nanoTime()
         var seekNs = 0L; var captureNs = 0L; var encodeNs = 0L
-        var mode = "pixelcopy-540"
-        // bitmap capture internal 540x960, upscale terjadi di surface encoder 720x1280
+        var mode = "pixelcopy-540-pipa"
         val capW = 540; val capH = 960
-        val bitmap = Bitmap.createBitmap(capW, capH, Bitmap.Config.ARGB_8888)
-        val canvas = Canvas(bitmap)
+        // --- verifikasi gerak sebelum encode: frame 0 vs tengah ---
+        val probe = Bitmap.createBitmap(capW, capH, Bitmap.Config.ARGB_8888)
         try {
-            encoder.start()
-            for (frame in 0 until job.totalFrames) {
-                val t = job.frameTime(frame)
-                var mark = System.nanoTime()
-                if (mode == "dataurl-fallback") {
-                    val raw = eval("window.renderFrameDataUrl($t)")
-                    seekNs += System.nanoTime() - mark; mark = System.nanoTime()
-                    val dataUrl = raw.trim('"').replace("\\/", "/")
-                    val comma = dataUrl.indexOf(',')
-                    check(comma > 0) { "frame $frame bukan data URL" }
-                    val bytes = Base64.decode(dataUrl.substring(comma + 1), Base64.DEFAULT)
-                    val decoded = BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
-                        ?: error("frame $frame gagal didekode")
-                    canvas.drawBitmap(decoded, null, android.graphics.Rect(0, 0, capW, capH), null)
-                    decoded.recycle()
-                    captureNs += System.nanoTime() - mark; mark = System.nanoTime()
-                } else {
-                    eval("window.renderFrame($t)")
-                    seekNs += System.nanoTime() - mark; mark = System.nanoTime()
-                    webView.invalidate(); nextFrame()
-                    if (!pixelCopy(bitmap)) {
-                        // PixelCopy gagal: paksa fallback untuk frame ini juga
-                        canvas.drawColor(android.graphics.Color.BLACK)
-                    }
-                    captureNs += System.nanoTime() - mark; mark = System.nanoTime()
-                    if (frame == 0) {
-                        // WebGL hardware layer kadang hitam di WebView.draw:
-                        // buktikan dari piksel, jatuh ke dataURL bila hitam.
-                        var bright = 0
-                        for (y in intArrayOf(capH/4, capH/2, capH*3/4))
-                            for (x in intArrayOf(capW/4, capW/2, capW*3/4))
-                                bright += android.graphics.Color.red(bitmap.getPixel(x, y))
-                        if (bright < 30) {
-                            mode = "dataurl-fallback"
-                            record("capture PixelCopy hitam/gagal, fallback dataURL 540")
-                            // ulangi frame 0 lewat jalur fallback
+            val ok0 = seekAndCapture(job.frameTime(0), probe)
+            val hash0 = frameHash(probe); val bright0 = brightness(probe)
+            val mid = job.totalFrames / 2
+            val okMid = seekAndCapture(job.frameTime(mid), probe)
+            val hashMid = frameHash(probe)
+            when {
+                !ok0 || !okMid || bright0 < 30 -> {
+                    mode = "dataurl-fallback"
+                    record("verifikasi gerak: PixelCopy gagal/hitam, fallback dataURL 540")
+                }
+                hash0 == hashMid -> {
+                    mode = "dataurl-fallback"
+                    record("verifikasi gerak: frame 0 dan tengah identik (diam), fallback dataURL 540")
+                }
+                else -> record("verifikasi gerak lolos: frame 0 != tengah, mode pixelcopy pipa")
+            }
+        } finally { probe.recycle() }
+
+        val pool = Channel<Bitmap>(3)
+        repeat(3) { pool.trySend(Bitmap.createBitmap(capW, capH, Bitmap.Config.ARGB_8888)) }
+        val queue = Channel<FrameItem>(3)
+        try {
+            coroutineScope {
+                val consumer = async(Dispatchers.Default) {
+                    encoder.start() // konteks EGL milik thread konsumen
+                    val canvasBmp = Bitmap.createBitmap(capW, capH, Bitmap.Config.ARGB_8888)
+                    val canvas = Canvas(canvasBmp)
+                    try {
+                        for (item in queue) {
+                            var mark = System.nanoTime()
+                            val bmp: Bitmap
+                            if (item.dataUrl != null) {
+                                val bytes = Base64.decode(
+                                    item.dataUrl.substring(item.dataUrl.indexOf(',') + 1), Base64.DEFAULT)
+                                val decoded = BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+                                    ?: error("frame ${item.frame} gagal didekode")
+                                canvas.drawBitmap(decoded, null,
+                                    android.graphics.Rect(0, 0, capW, capH), null)
+                                decoded.recycle(); bmp = canvasBmp
+                            } else {
+                                check(item.copyDone!!.await()) { "PixelCopy frame ${item.frame} gagal" }
+                                bmp = item.bitmap
+                            }
+                            captureNs += System.nanoTime() - item.captureStartNs
+                            mark = System.nanoTime()
+                            encoder.drawFrame(bmp, (item.t * 1_000_000_000).toLong())
+                            encodeNs += System.nanoTime() - mark
+                            pool.trySend(item.bitmap)
+                            onProgress(item.frame + 1, job.totalFrames)
+                        }
+                        encoder.finish()
+                    } finally { canvasBmp.recycle() }
+                }
+                try {
+                    for (frame in 0 until job.totalFrames) {
+                        val t = job.frameTime(frame)
+                        val bitmap = pool.receive() // backpressure: maks 3 frame di pipa
+                        var mark = System.nanoTime()
+                        if (mode == "dataurl-fallback") {
                             val raw = eval("window.renderFrameDataUrl($t)")
+                            seekNs += System.nanoTime() - mark
                             val dataUrl = raw.trim('"').replace("\\/", "/")
-                            val bytes = Base64.decode(dataUrl.substring(dataUrl.indexOf(',') + 1), Base64.DEFAULT)
-                            val decoded = BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
-                                ?: error("frame 0 fallback gagal didekode")
-                            canvas.drawBitmap(decoded, null, android.graphics.Rect(0, 0, capW, capH), null)
-                            decoded.recycle()
+                            check(dataUrl.indexOf(',') > 0) { "frame $frame bukan data URL" }
+                            queue.send(FrameItem(frame, t, bitmap, null, dataUrl, System.nanoTime()))
+                        } else {
+                            eval("window.renderFrame($t)")
+                            seekNs += System.nanoTime() - mark
+                            webView.invalidate(); nextFrame(); nextFrame() // dua vsync
+                            val capStart = System.nanoTime()
+                            val copyDone = pixelCopyAsync(bitmap)
+                            // tidak menunggu copy: seek frame berikut jalan
+                            // sementara capture+encode frame ini di konsumen
+                            queue.send(FrameItem(frame, t, bitmap, copyDone, null, capStart))
                         }
                     }
+                    queue.close()
+                } catch (e: Exception) {
+                    queue.close(e); throw e
                 }
-                encoder.drawFrame(bitmap, (t * 1_000_000_000).toLong())
-                encodeNs += System.nanoTime() - mark
-                onProgress(frame + 1, job.totalFrames)
+                consumer.await()
             }
-            encoder.finish()
         } catch (e: Exception) {
             tmp.delete(); throw e
-        } finally { bitmap.recycle() }
+        } finally {
+            pool.close()
+            while (true) { val b = pool.tryReceive().getOrNull() ?: break; b.recycle() }
+        }
         val elapsed = (System.nanoTime() - startNs) / 1e9
         check(encoder.samples > 0) { "encoder tidak menghasilkan sampel" }
         if (out.exists()) out.delete()
