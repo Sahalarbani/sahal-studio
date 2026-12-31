@@ -3,7 +3,14 @@ package com.sahalarbani.sahalstudio.render
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.util.Base64
+import android.webkit.ConsoleMessage
+import android.webkit.WebChromeClient
+import android.webkit.WebResourceError
+import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
 import android.webkit.WebView
+import android.webkit.WebViewClient
+import androidx.webkit.WebViewAssetLoader
 import kotlinx.coroutines.suspendCancellableCoroutine
 import java.io.File
 import kotlin.coroutines.resume
@@ -13,25 +20,72 @@ import kotlin.coroutines.resumeWithException
  * Jalur capture prototipe: WebView GPU menggambar seek(t), canvas
  * dikembalikan sebagai data URL JPEG, didekode, digambar ke surface
  * encoder. Deterministik per frame; biaya readback ikut terukur di fps.
+ *
+ * Adegan TIDAK dimuat lewat file:// — script module (import three)
+ * diblokir CORS dari origin file (terbukti v1.0.0: __ready tidak pernah
+ * true, pratinjau hitam). Adegan disajikan WebViewAssetLoader sebagai
+ * https://appassets.androidplatform.net/scenes/<file> dari filesDir,
+ * jadi module same-origin dan import relatif jalan.
  */
-class SceneRenderer(private val webView: WebView) {
+class SceneRenderer(
+    private val webView: WebView,
+    private val assetLoader: WebViewAssetLoader,
+    private val onConsole: (String) -> Unit = {}
+) {
+    /** Error console/resource terakhir, ditampilkan ke UI biar tidak hitam diam. */
+    val errors = mutableListOf<String>()
+
+    private fun record(msg: String) {
+        errors += msg
+        if (errors.size > 8) errors.removeAt(0)
+        onConsole(msg)
+    }
+
+    init {
+        webView.webChromeClient = object : WebChromeClient() {
+            override fun onConsoleMessage(message: ConsoleMessage): Boolean {
+                val level = message.messageLevel()
+                if (level == ConsoleMessage.MessageLevel.ERROR ||
+                    level == ConsoleMessage.MessageLevel.WARNING
+                ) {
+                    record("JS ${level.name.lowercase()}: ${message.message()}")
+                }
+                return true
+            }
+        }
+    }
 
     suspend fun loadScene(file: File) {
+        errors.clear()
+        val url = "https://appassets.androidplatform.net/scenes/" + file.name
         val done = suspendCancellableCoroutine<Boolean> { cont ->
-            webView.webViewClient = object : android.webkit.WebViewClient() {
+            webView.webViewClient = object : WebViewClient() {
+                override fun shouldInterceptRequest(
+                    view: WebView?, request: WebResourceRequest?
+                ): WebResourceResponse? =
+                    request?.let { assetLoader.shouldInterceptRequest(it.url) }
+
+                override fun onReceivedError(
+                    view: WebView?, request: WebResourceRequest?, error: WebResourceError?
+                ) {
+                    record("muat gagal: ${request?.url} ${error?.description}")
+                }
+
                 override fun onPageFinished(view: WebView?, url: String?) {
                     if (cont.isActive) cont.resume(true)
                 }
             }
-            webView.loadUrl("file://" + file.absolutePath)
+            webView.loadUrl(url)
         }
         check(done)
         // tunggu adegan siap (Three.js module selesai dieksekusi)
-        repeat(100) {
+        repeat(150) {
             if (eval("window.__ready===true") == "true") return
             kotlinx.coroutines.delay(100)
         }
-        error("adegan tidak siap: window.__ready tidak true")
+        val detail = if (errors.isEmpty()) "tanpa error console"
+            else errors.joinToString(" | ")
+        error("adegan tidak siap: window.__ready tidak true ($detail)")
     }
 
     private suspend fun eval(script: String): String =

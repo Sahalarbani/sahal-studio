@@ -19,6 +19,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.FileProvider
+import androidx.webkit.WebViewAssetLoader
 import com.sahalarbani.sahalstudio.render.RenderJob
 import com.sahalarbani.sahalstudio.render.RenderResult
 import com.sahalarbani.sahalstudio.render.SceneRenderer
@@ -35,6 +36,13 @@ fun WorkerScreen() {
     var result by remember { mutableStateOf<RenderResult?>(null) }
     var sceneName by remember { mutableStateOf("tes-desa-senja.html") }
     var sceneFile by remember { mutableStateOf<File?>(null) }
+    val scenesDir = remember { File(context.filesDir, "scenes").apply { mkdirs() } }
+    val assetLoader = remember {
+        WebViewAssetLoader.Builder()
+            .addPathHandler("/scenes/",
+                WebViewAssetLoader.InternalStoragePathHandler(context, scenesDir))
+            .build()
+    }
     val webView = remember {
         WebView(context).apply {
             settings.javaScriptEnabled = true
@@ -46,8 +54,8 @@ fun WorkerScreen() {
     }
 
     fun bundledScene(): File {
-        val dir = File(context.filesDir, "scenes").apply { mkdirs() }
-        for (name in listOf("tes-desa-senja.html", "three.module.js")) {
+        val dir = scenesDir
+        for (name in listOf("tes-desa-senja.html", "three.module.js", "three.core.js")) {
             val out = File(dir, name)
             context.assets.open("scene/$name").use { input ->
                 out.outputStream().use { input.copyTo(it) }
@@ -60,22 +68,37 @@ fun WorkerScreen() {
         if (uri != null) {
             scope.launch {
                 try {
-                    val dir = File(context.filesDir, "scenes").apply { mkdirs() }
+                    val dir = scenesDir
                     val name = "adegan-impor.html"
                     val out = File(dir, name)
                     context.contentResolver.openInputStream(uri)?.use { input ->
                         out.outputStream().use { input.copyTo(it) }
                     } ?: error("berkas tidak terbaca")
-                    // three.module.js disalin di samping adegan impor
-                    context.assets.open("scene/three.module.js").use { input ->
-                        File(dir, "three.module.js").outputStream().use { input.copyTo(it) }
+                    // three.module.js + three.core.js disalin di samping adegan impor
+                    // (three.module.js mengimpor ./three.core.js; tanpa itu module gagal)
+                    for (name in listOf("three.module.js", "three.core.js")) {
+                        context.assets.open("scene/$name").use { input ->
+                            File(dir, name).outputStream().use { input.copyTo(it) }
+                        }
                     }
                     sceneFile = out; sceneName = name
+                    val renderer = SceneRenderer(webView, assetLoader) { msg -> status = msg }
+                    renderer.loadScene(out)
                     status = "Adegan impor siap dirender."
                 } catch (e: Exception) {
                     status = "Impor gagal: ${e.message}"
                 }
             }
+        }
+    }
+
+    LaunchedEffect(Unit) {
+        try {
+            val renderer = SceneRenderer(webView, assetLoader) { msg -> status = msg }
+            renderer.loadScene(bundledScene())
+            status = "Pratinjau siap. Adegan tes desa senja 9,5 detik."
+        } catch (e: Exception) {
+            status = "Pratinjau gagal: ${e.message}"
         }
     }
 
@@ -85,7 +108,7 @@ fun WorkerScreen() {
             colors = CardDefaults.cardColors(containerColor = BiruIos)) {
             Column(Modifier.fillMaxWidth().padding(20.dp)) {
                 Text("Sahal Studio", color = Color.White, fontSize = 26.sp, fontWeight = FontWeight.Bold)
-                Text("Pekerja render GPU · v1.0.0", color = Color.White.copy(alpha = .85f), fontSize = 14.sp)
+                Text("Pekerja render GPU · v1.0.1", color = Color.White.copy(alpha = .85f), fontSize = 14.sp)
             }
         }
         Card(shape = RoundedCornerShape(16.dp),
@@ -107,7 +130,7 @@ fun WorkerScreen() {
             scope.launch {
                 try {
                     val file = sceneFile ?: bundledScene()
-                    val renderer = SceneRenderer(webView)
+                    val renderer = SceneRenderer(webView, assetLoader) { msg -> status = msg }
                     status = "Memuat adegan..."
                     renderer.loadScene(file)
                     val job = RenderJob(sceneFile = sceneName)
