@@ -158,9 +158,14 @@ class SceneRenderer(
     private suspend fun pixelCopy(dest: Bitmap): Boolean =
         suspendCancellableCoroutine { cont ->
             try {
-                // Overload View (bukan window+rect): rect window v1.0.3/1.0.4
-                // terbukti hitam di HP walau overlay sudah disembunyikan.
-                PixelCopy.request(webView, android.graphics.Rect(0, 0, webView.width, webView.height), dest,
+                // Window+rect; v1.0.5 layer hardware eksplisit dihapus dan
+                // kode hasil dicatat. Hitam lagi -> blob bridge, tidak dipaksa.
+                val activity = webView.context as? android.app.Activity
+                    ?: throw IllegalStateException("bukan activity")
+                val loc = IntArray(2); webView.getLocationInWindow(loc)
+                val src = android.graphics.Rect(loc[0], loc[1],
+                    loc[0] + webView.width, loc[1] + webView.height)
+                PixelCopy.request(activity.window, src, dest,
                     PixelCopy.OnPixelCopyFinishedListener { result: Int ->
                         lastPixelCopyResult = result
                         if (cont.isActive) cont.resume(result == PixelCopy.SUCCESS)
@@ -201,7 +206,12 @@ class SceneRenderer(
     private fun pixelCopyAsync(dest: Bitmap): Deferred<Boolean> {
         val d = CompletableDeferred<Boolean>()
         try {
-            PixelCopy.request(webView, android.graphics.Rect(0, 0, webView.width, webView.height), dest,
+            val activity = webView.context as? android.app.Activity
+                ?: throw IllegalStateException("bukan activity")
+            val loc = IntArray(2); webView.getLocationInWindow(loc)
+            val src = android.graphics.Rect(loc[0], loc[1],
+                loc[0] + webView.width, loc[1] + webView.height)
+            PixelCopy.request(activity.window, src, dest,
                 PixelCopy.OnPixelCopyFinishedListener { r ->
                     lastPixelCopyResult = r
                     d.complete(r == PixelCopy.SUCCESS)
