@@ -2,6 +2,9 @@ package com.sahalarbani.sahalstudio.update
 
 import android.content.Context
 import android.content.Intent
+import android.net.Uri
+import android.os.Build
+import android.provider.Settings
 import androidx.core.content.FileProvider
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -56,6 +59,11 @@ object UpdateChecker {
         withContext(Dispatchers.IO) {
             val dir = File(context.cacheDir, "updates").apply { mkdirs() }
             val out = File(dir, "SahalStudio-v${info.version}.apk")
+            // Sudah terunduh utuh (mis. installer kemarin gagal izin):
+            // pakai ulang, jangan unduh lagi.
+            if (info.sizeBytes > 0 && out.length() == info.sizeBytes) {
+                onProgress(info.sizeBytes, info.sizeBytes); return@withContext out
+            }
             val conn = URL(info.apkUrl).openConnection() as HttpURLConnection
             conn.instanceFollowRedirects = true
             conn.setRequestProperty("User-Agent", "SahalStudio")
@@ -77,11 +85,33 @@ object UpdateChecker {
             out
         }
 
-    fun install(context: Context, apk: File) {
+    /** Izin pasang aplikasi dari sumber ini (Android 8+). Akar error
+     *  v1.0.4: izin REQUEST_INSTALL_PACKAGES tidak ada di manifest dan
+     *  tidak pernah dicek, installer menolak diam-diam lalu tombol
+     *  mengunduh ulang. */
+    fun canInstall(context: Context): Boolean =
+        Build.VERSION.SDK_INT < 26 || context.packageManager.canRequestPackageInstalls()
+
+    fun requestInstallPermission(context: Context) {
+        context.startActivity(Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+            Uri.parse("package:" + context.packageName))
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+    }
+
+    /** Pasang APK; mengembalikan keterangan untuk log. Melempar dengan
+     *  pesan terbaca bila berkas bukan paket kita / versi tidak lebih baru. */
+    fun install(context: Context, apk: File): String {
+        check(apk.length() > 1_000_000) { "berkas update tidak utuh (${apk.length()} byte)" }
+        val info = context.packageManager.getPackageArchiveInfo(apk.absolutePath, 0)
+            ?: error("berkas update bukan APK sah")
+        check(info.packageName == context.packageName) {
+            "paket update ${info.packageName} bukan ${context.packageName}" }
         val uri = FileProvider.getUriForFile(context, context.packageName + ".provider", apk)
         context.startActivity(Intent(Intent.ACTION_VIEW).apply {
             setDataAndType(uri, "application/vnd.android.package-archive")
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
         })
+        val code = if (Build.VERSION.SDK_INT >= 28) info.longVersionCode else info.versionCode.toLong()
+        return "installer dibuka untuk v${info.versionName} (code $code)"
     }
 }

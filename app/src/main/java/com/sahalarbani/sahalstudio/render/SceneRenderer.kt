@@ -16,7 +16,10 @@ import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import androidx.webkit.WebMessageCompat
 import androidx.webkit.WebViewAssetLoader
+import androidx.webkit.WebViewCompat
+import androidx.webkit.WebViewFeature
 import kotlinx.coroutines.*
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.suspendCancellableCoroutine
@@ -43,6 +46,15 @@ class SceneRenderer(
     /** Error console/resource terakhir, ditampilkan ke UI biar tidak hitam diam. */
     val errors = mutableListOf<String>()
 
+    // Jalur capture biner v1.0.5: canvas.toBlob async di JS, bytes JPEG
+    // dikirim sebagai ArrayBuffer lewat WebMessageListener (tanpa base64,
+    // tanpa encode JPEG sinkron di seek). Bukti v1.0.4: seek 181ms padahal
+    // renderMs 48ms; selisihnya toDataURL+base64 di dalam seek.
+    private val pendingJpeg = mutableMapOf<Int, CompletableDeferred<ByteArray>>()
+    private var bridgeIndex = -1
+    var bridgeSupported = false; private set
+    var lastPixelCopyResult = -99; private set
+
     private fun record(msg: String) {
         errors += msg
         if (errors.size > 8) errors.removeAt(0)
@@ -50,6 +62,29 @@ class SceneRenderer(
     }
 
     init {
+        if (WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) {
+            try {
+                WebViewCompat.addWebMessageListener(webView, "sahalCapture",
+                    setOf("*")) { _, message, _, _, _ ->
+                    when (message.type) {
+                        WebMessageCompat.TYPE_STRING -> {
+                            val d = message.data ?: ""
+                            if (d.startsWith("idx:")) bridgeIndex = d.drop(4).toIntOrNull() ?: -1
+                            else if (d.startsWith("err:"))
+                                pendingJpeg.remove(d.drop(4).toIntOrNull() ?: -1)
+                                    ?.completeExceptionally(IllegalStateException("toBlob gagal"))
+                        }
+                        WebMessageCompat.TYPE_ARRAY_BUFFER -> {
+                            val buf = message.arrayBuffer
+                            val bytes = ByteArray(buf.remaining()); buf.get(bytes)
+                            pendingJpeg.remove(bridgeIndex)?.complete(bytes)
+                            bridgeIndex = -1
+                        }
+                    }
+                }
+                bridgeSupported = true
+            } catch (e: Exception) { record("bridge capture tidak tersedia: ${e.message}") }
+        }
         webView.webChromeClient = object : WebChromeClient() {
             override fun onConsoleMessage(message: ConsoleMessage): Boolean {
                 val level = message.messageLevel()
@@ -89,7 +124,8 @@ class SceneRenderer(
         check(done)
         // tunggu adegan siap (Three.js module selesai dieksekusi)
         repeat(150) {
-            if (eval("window.__ready===true") == "true") { eval("window.renderFrame(0)"); return }
+            if (eval("window.__ready===true") == "true") {
+                eval(CAPTURE_HELPER_JS); eval("window.renderFrame(0)"); return }
             kotlinx.coroutines.delay(100)
         }
         val detail = if (errors.isEmpty()) "tanpa error console"
@@ -123,13 +159,11 @@ class SceneRenderer(
     private suspend fun pixelCopy(dest: Bitmap): Boolean =
         suspendCancellableCoroutine { cont ->
             try {
-                val activity = webView.context as? android.app.Activity
-                    ?: throw IllegalStateException("bukan activity")
-                val loc = IntArray(2); webView.getLocationInWindow(loc)
-                val src = android.graphics.Rect(loc[0], loc[1],
-                    loc[0] + webView.width, loc[1] + webView.height)
-                PixelCopy.request(activity.window, src, dest,
+                // Overload View (bukan window+rect): rect window v1.0.3/1.0.4
+                // terbukti hitam di HP walau overlay sudah disembunyikan.
+                PixelCopy.request(webView, dest,
                     PixelCopy.OnPixelCopyFinishedListener { result: Int ->
+                        lastPixelCopyResult = result
                         if (cont.isActive) cont.resume(result == PixelCopy.SUCCESS)
                     }, Handler(Looper.getMainLooper()))
             } catch (e: Exception) {
@@ -168,13 +202,9 @@ class SceneRenderer(
     private fun pixelCopyAsync(dest: Bitmap): Deferred<Boolean> {
         val d = CompletableDeferred<Boolean>()
         try {
-            val activity = webView.context as? android.app.Activity
-                ?: throw IllegalStateException("bukan activity")
-            val loc = IntArray(2); webView.getLocationInWindow(loc)
-            val src = android.graphics.Rect(loc[0], loc[1],
-                loc[0] + webView.width, loc[1] + webView.height)
-            PixelCopy.request(activity.window, src, dest,
+            PixelCopy.request(webView, dest,
                 PixelCopy.OnPixelCopyFinishedListener { r ->
+                    lastPixelCopyResult = r
                     d.complete(r == PixelCopy.SUCCESS)
                 }, Handler(Looper.getMainLooper()))
         } catch (e: Exception) { d.complete(false) }
@@ -187,7 +217,8 @@ class SceneRenderer(
     }
 
     private class FrameItem(val frame: Int, val t: Double, val bitmap: Bitmap,
-        val copyDone: Deferred<Boolean>?, val dataUrl: String?, val captureStartNs: Long)
+        val copyDone: Deferred<Boolean>?, val dataUrl: String?, val captureStartNs: Long,
+        val jpeg: Deferred<ByteArray>? = null)
 
     /**
      * Pipa GPU/CPU: produsen (main) seek+render GPU lalu memulai capture,
@@ -214,12 +245,13 @@ class SceneRenderer(
             val hashMid = frameHash(probe)
             when {
                 !ok0 || !okMid || bright0 < 30 -> {
-                    mode = "dataurl-fallback"
-                    record("verifikasi gerak: PixelCopy gagal/hitam, fallback dataURL 540")
+                    mode = if (bridgeSupported) "blob-bridge-540" else "dataurl-fallback"
+                    record("verifikasi gerak: PixelCopy gagal/hitam (kode $lastPixelCopyResult, " +
+                        "terang $bright0), fallback $mode")
                 }
                 hash0 == hashMid -> {
-                    mode = "dataurl-fallback"
-                    record("verifikasi gerak: frame 0 dan tengah identik (diam), fallback dataURL 540")
+                    mode = if (bridgeSupported) "blob-bridge-540" else "dataurl-fallback"
+                    record("verifikasi gerak: frame 0 dan tengah identik (diam), fallback $mode")
                 }
                 else -> record("verifikasi gerak lolos: frame 0 != tengah, mode pixelcopy pipa")
             }
@@ -238,9 +270,9 @@ class SceneRenderer(
                         for (item in queue) {
                             var mark = System.nanoTime()
                             val bmp: Bitmap
-                            if (item.dataUrl != null) {
-                                val bytes = Base64.decode(
-                                    item.dataUrl.substring(item.dataUrl.indexOf(',') + 1), Base64.DEFAULT)
+                            if (item.jpeg != null || item.dataUrl != null) {
+                                val bytes = item.jpeg?.await() ?: Base64.decode(
+                                    item.dataUrl!!.substring(item.dataUrl.indexOf(',') + 1), Base64.DEFAULT)
                                 val decoded = BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
                                     ?: error("frame ${item.frame} gagal didekode")
                                 canvas.drawBitmap(decoded, null,
@@ -265,7 +297,17 @@ class SceneRenderer(
                         val t = job.frameTime(frame)
                         val bitmap = pool.receive() // backpressure: maks 3 frame di pipa
                         var mark = System.nanoTime()
-                        if (mode == "dataurl-fallback") {
+                        if (mode == "blob-bridge-540") {
+                            val deferred = CompletableDeferred<ByteArray>()
+                            pendingJpeg[frame] = deferred
+                            val capStart = System.nanoTime()
+                            val raw = eval("window.__seekCapture($t,$frame)")
+                            seekNs += System.nanoTime() - mark
+                            check(raw.contains("ok")) { "frame $frame capture bridge ditolak: $raw" }
+                            // encode JPEG async di JS tumpang tindih seek berikut;
+                            // konsumen menunggu bytes-nya
+                            queue.send(FrameItem(frame, t, bitmap, null, null, capStart, deferred))
+                        } else if (mode == "dataurl-fallback") {
                             val raw = eval("window.renderFrameDataUrl($t)")
                             seekNs += System.nanoTime() - mark
                             val dataUrl = raw.trim('"').replace("\\/", "/")
@@ -301,5 +343,19 @@ class SceneRenderer(
         val n = job.totalFrames.toDouble()
         return RenderResult(out.absolutePath, job.totalFrames, elapsed, out.length(), encoder.samples,
             seekNs / 1e6 / n, captureNs / 1e6 / n, encodeNs / 1e6 / n, mode)
+    }
+
+    companion object {
+        // Disuntik sesudah adegan ready; generik untuk adegan impor juga
+        // (kontrak renderFrame(t) menggambar ke canvas pertama).
+        private const val CAPTURE_HELPER_JS =
+            "window.__seekCapture=function(t,n){window.renderFrame(t);" +
+            "var c=document.querySelector('canvas');" +
+            "if(!c||!window.sahalCapture)return 'no';" +
+            "c.toBlob(function(b){if(!b){window.sahalCapture.postMessage('err:'+n);return;}" +
+            "b.arrayBuffer().then(function(buf){" +
+            "window.sahalCapture.postMessage('idx:'+n);" +
+            "window.sahalCapture.postMessage(buf);});},'image/jpeg',0.85);" +
+            "return 'ok';};'ok'"
     }
 }

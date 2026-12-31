@@ -52,3 +52,20 @@ capture + encode (EGL milik konsumen), pool+antrean bitmap 3 backpressure,
 PTS urut. Timing seek/capture/encode tetap di log; capture kini termasuk
 waktu antre copy selesai. Target hitungan log v1.0.3 seek67 capture47
 encode10 mendekati tahap terlambat, BELUM terbukti HP, jangan klaim fps.
+
+v1.0.5 dari log HP v1.0.4 (video bergerak 228 frame 5,4 fps 42,1 dtk
+4,58 MB dataurl-fallback seek181 capture16 encode12 renderMs48;
+PixelCopy gagal/hitam tanpa overlay; in-app update klik tombol malah
+download lagi tidak bisa dipasang). Seek 181 vs render 48: selisihnya
+toDataURL JPEG sinkron+base64 di dalam seek. Capture fallback baru
+blob-bridge-540: canvas.toBlob async (JPEG 0,85) + ArrayBuffer biner
+lewat WebMessageListener AndroidX sahalCapture, tanpa base64, encode
+tumpang tindih seek berikut, antrean pipa 3 tetap. PixelCopy dicoba
+overload View + layer hardware eksplisit dihapus + kode hasil dan
+terang probe dicatat di log; hitam lagi -> blob bridge, bukan dipaksa.
+Update akar terbukti dari manifest: REQUEST_INSTALL_PACKAGES tidak ada
+dan canRequestPackageInstalls tidak pernah dicek, installer menolak
+lalu tombol unduh ulang. Perbaikan: izin di manifest, cek izin ->
+setelan sumber tidak dikenal, berkas terunduh utuh dipakai ulang
+(tidak unduh berulang), verifikasi paket APK sebelum installer,
+keterangan installer masuk log. BELUM terbukti HP, jangan klaim fps.

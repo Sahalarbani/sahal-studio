@@ -67,7 +67,6 @@ fun WorkerScreen() {
             settings.allowFileAccess = true
             settings.domStorageEnabled = true
             settings.cacheMode = WebSettings.LOAD_NO_CACHE
-            setLayerType(android.view.View.LAYER_TYPE_HARDWARE, null)
         }
     }
 
@@ -213,8 +212,14 @@ fun WorkerScreen() {
                             updateStatus = "Mengunduh v${u.version}: " +
                                 (done / 1048576) + " dari " + (total / 1048576) + " MB"
                         }
-                        updateStatus = "Unduhan selesai, membuka installer v${u.version}"
-                        UpdateChecker.install(context, apk)
+                        if (!UpdateChecker.canInstall(context)) {
+                            updateStatus = "Update v${u.version} sudah terunduh. " +
+                                "Izinkan pasang aplikasi dari Sahal Studio di setelan yang terbuka, " +
+                                "lalu tekan tombol update lagi (tidak unduh ulang)."
+                            UpdateChecker.requestInstallPermission(context)
+                        } else {
+                            updateStatus = "Unduhan selesai, " + UpdateChecker.install(context, apk)
+                        }
                     }
                 } catch (e: Exception) {
                     updateStatus = "Update gagal: ${e.message}"
