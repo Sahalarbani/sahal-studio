@@ -12,3 +12,19 @@ capture WebView.draw bitmap tanpa JPEG dataURL per frame (fallback dataURL
 540 otomatis bila frame 0 terbukti hitam dari piksel), timing seek/capture/
 encode ms/frame di status, bitrate 6 Mbps CBR, pratinjau renderFrame(0)
 sesudah ready, favicon diabaikan, PCFShadowMap. Belum terbukti HP.
+
+v1.0.3 diagnosis dari bukti HP v1.0.2 (228 frame, 2,6 fps, 86,8 dtk,
+19,29 MB, dataurl-fallback, seek 327ms capture 17ms encode 35ms/frame,
+pratinjau hitam): bottleneck seek. Audit adegan tes terukur offline:
+1062 draw call, ~50k segitiga, TANPA bloom; shadow 2048, 12 PointLight,
+MeshStandard flatShading + material baru tiap mesh, antialias MSAA.
+Optimasi: Lambert + cache material, shadow 512, PointLight 4 tersebar,
+antialias mati, bercak/rumput separuh. Diagnostik GPU di UI (renderer
+string WEBGL_debug_renderer_info, vendor, maxTexture, calls, triangles,
+pose/render ms dari __diag adegan; fallback canvas generik untuk adegan
+impor). Capture utama PixelCopy (hardware layer), fallback dataURL bila
+frame 0 hitam. Pratinjau bitmap hasil capture menimpa WebView.
+Bug timestamp ketemu dari ffprobe hasil HP v1.0.1: MP4 durasi 101 dtk
+bukan 9,5 (PTS jam dinding, itu sebab 19-22 MB). Encoder kini EGL/GLES
+dengan eglPresentationTimeANDROID per frame + bitrate 4 Mbps CBR.
+Belum terbukti HP: fps, mode capture, renderer string, durasi/ukuran.

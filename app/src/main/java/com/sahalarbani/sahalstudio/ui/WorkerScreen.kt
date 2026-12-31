@@ -6,6 +6,7 @@ import android.webkit.WebSettings
 import android.webkit.WebView
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -13,6 +14,8 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -35,6 +38,8 @@ fun WorkerScreen() {
     var rendering by remember { mutableStateOf(false) }
     var result by remember { mutableStateOf<RenderResult?>(null) }
     var sceneName by remember { mutableStateOf("tes-desa-senja.html") }
+    var diag by remember { mutableStateOf("Diagnostik GPU: memuat...") }
+    var preview by remember { mutableStateOf<android.graphics.Bitmap?>(null) }
     var sceneFile by remember { mutableStateOf<File?>(null) }
     val scenesDir = remember { File(context.filesDir, "scenes").apply { mkdirs() } }
     val assetLoader = remember {
@@ -84,6 +89,7 @@ fun WorkerScreen() {
                     sceneFile = out; sceneName = name
                     val renderer = SceneRenderer(webView, assetLoader) { msg -> status = msg }
                     renderer.loadScene(out)
+                    preview = renderer.previewBitmap(); diag = "GPU: " + renderer.diagnostics()
                     status = "Adegan impor siap dirender."
                 } catch (e: Exception) {
                     status = "Impor gagal: ${e.message}"
@@ -96,6 +102,7 @@ fun WorkerScreen() {
         try {
             val renderer = SceneRenderer(webView, assetLoader) { msg -> status = msg }
             renderer.loadScene(bundledScene())
+            preview = renderer.previewBitmap(); diag = "GPU: " + renderer.diagnostics()
             status = "Pratinjau siap. Adegan tes desa senja 9,5 detik."
         } catch (e: Exception) {
             status = "Pratinjau gagal: ${e.message}"
@@ -108,16 +115,22 @@ fun WorkerScreen() {
             colors = CardDefaults.cardColors(containerColor = BiruIos)) {
             Column(Modifier.fillMaxWidth().padding(20.dp)) {
                 Text("Sahal Studio", color = Color.White, fontSize = 26.sp, fontWeight = FontWeight.Bold)
-                Text("Pekerja render GPU · v1.0.2", color = Color.White.copy(alpha = .85f), fontSize = 14.sp)
+                Text("Pekerja render GPU · v1.0.3", color = Color.White.copy(alpha = .85f), fontSize = 14.sp)
             }
         }
         Card(shape = RoundedCornerShape(16.dp),
             colors = CardDefaults.cardColors(containerColor = Color.White)) {
             Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text("Pratinjau adegan", fontWeight = FontWeight.SemiBold)
-                AndroidView(factory = { webView },
-                    modifier = Modifier.fillMaxWidth().height(420.dp))
+                Box(Modifier.fillMaxWidth().height(420.dp)) {
+                    AndroidView(factory = { webView }, modifier = Modifier.fillMaxSize())
+                    preview?.let { bmp ->
+                        Image(bitmap = bmp.asImageBitmap(), contentDescription = "Pratinjau adegan",
+                            modifier = Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+                    }
+                }
                 Text(sceneName, fontSize = 13.sp, color = Color.Gray)
+                Text(diag, fontSize = 12.sp, color = Color.DarkGray)
             }
         }
         if (rendering || progress > 0f) {
@@ -139,7 +152,7 @@ fun WorkerScreen() {
                         progress = done.toFloat() / total
                         status = "Render $done dari $total frame"
                     }
-                    result = r
+                    result = r; diag = "GPU: " + renderer.diagnostics()
                     status = "Selesai: ${r.frames} frame, " +
                         String.format("%.1f", r.fps) + " fps, " +
                         String.format("%.1f", r.elapsedSec) + " detik, " +

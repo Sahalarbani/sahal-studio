@@ -4,7 +4,10 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Canvas
 import android.graphics.Matrix
+import android.os.Handler
+import android.os.Looper
 import android.view.Choreographer
+import android.view.PixelCopy
 import android.util.Base64
 import android.webkit.ConsoleMessage
 import android.webkit.WebChromeClient
@@ -92,6 +95,40 @@ class SceneRenderer(
         error("adegan tidak siap: window.__ready tidak true ($detail)")
     }
 
+    /** Diagnostik GPU adegan: renderer string, draw call, timing pose/render. */
+    suspend fun diagnostics(): String {
+        val script = "window.__diag?JSON.stringify(window.__diag()):" +
+            "JSON.stringify((function(){var c=document.createElement('canvas');" +
+            "var gl=c.getContext('webgl2')||c.getContext('webgl');" +
+            "if(!gl)return{renderer:'WebGL tidak ada'};" +
+            "var e=gl.getExtension('WEBGL_debug_renderer_info');" +
+            "return{renderer:e?gl.getParameter(e.UNMASKED_RENDERER_WEBGL):gl.getParameter(gl.RENDERER)," +
+            "vendor:e?gl.getParameter(e.UNMASKED_VENDOR_WEBGL):gl.getParameter(gl.VENDOR)," +
+            "maxTexture:gl.getParameter(gl.MAX_TEXTURE_SIZE)};})())"
+        val raw = eval(script).trim('"').replace("\\\"", "\"").replace("\\/", "/")
+        return raw
+    }
+
+    /** Pratinjau sebagai bitmap hasil capture, bukan WebView mentah (hitam). */
+    suspend fun previewBitmap(): Bitmap {
+        val raw = eval("window.renderFrameDataUrl(0)")
+        val dataUrl = raw.trim('"').replace("\\/", "/")
+        val bytes = Base64.decode(dataUrl.substring(dataUrl.indexOf(',') + 1), Base64.DEFAULT)
+        return BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+            ?: error("pratinjau gagal didekode")
+    }
+
+    private suspend fun pixelCopy(dest: Bitmap): Boolean =
+        suspendCancellableCoroutine { cont ->
+            try {
+                PixelCopy.request(webView, dest, { result ->
+                    if (cont.isActive) cont.resume(result == PixelCopy.SUCCESS)
+                }, Handler(Looper.getMainLooper()))
+            } catch (e: Exception) {
+                if (cont.isActive) cont.resume(false)
+            }
+        }
+
     private suspend fun eval(script: String): String =
         suspendCancellableCoroutine { cont ->
             webView.evaluateJavascript(script) { value ->
@@ -110,7 +147,7 @@ class SceneRenderer(
         val encoder = Encoder(job, tmp)
         val startNs = System.nanoTime()
         var seekNs = 0L; var captureNs = 0L; var encodeNs = 0L
-        var mode = "webview-draw-540"
+        var mode = "pixelcopy-540"
         // bitmap capture internal 540x960, upscale terjadi di surface encoder 720x1280
         val capW = 540; val capH = 960
         val bitmap = Bitmap.createBitmap(capW, capH, Bitmap.Config.ARGB_8888)
@@ -136,11 +173,10 @@ class SceneRenderer(
                     eval("window.renderFrame($t)")
                     seekNs += System.nanoTime() - mark; mark = System.nanoTime()
                     webView.invalidate(); nextFrame()
-                    canvas.drawColor(android.graphics.Color.BLACK)
-                    val m = Matrix()
-                    m.setScale(capW.toFloat() / webView.width.coerceAtLeast(1),
-                        capH.toFloat() / webView.height.coerceAtLeast(1))
-                    canvas.setMatrix(m); webView.draw(canvas); canvas.setMatrix(null)
+                    if (!pixelCopy(bitmap)) {
+                        // PixelCopy gagal: paksa fallback untuk frame ini juga
+                        canvas.drawColor(android.graphics.Color.BLACK)
+                    }
                     captureNs += System.nanoTime() - mark; mark = System.nanoTime()
                     if (frame == 0) {
                         // WebGL hardware layer kadang hitam di WebView.draw:
@@ -151,7 +187,7 @@ class SceneRenderer(
                                 bright += android.graphics.Color.red(bitmap.getPixel(x, y))
                         if (bright < 30) {
                             mode = "dataurl-fallback"
-                            record("capture WebView.draw hitam, fallback dataURL 540")
+                            record("capture PixelCopy hitam/gagal, fallback dataURL 540")
                             // ulangi frame 0 lewat jalur fallback
                             val raw = eval("window.renderFrameDataUrl($t)")
                             val dataUrl = raw.trim('"').replace("\\/", "/")
@@ -163,7 +199,7 @@ class SceneRenderer(
                         }
                     }
                 }
-                encoder.drawFrame(bitmap)
+                encoder.drawFrame(bitmap, (t * 1_000_000_000).toLong())
                 encodeNs += System.nanoTime() - mark
                 onProgress(frame + 1, job.totalFrames)
             }
