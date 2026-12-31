@@ -108,7 +108,7 @@ fun WorkerScreen() {
             colors = CardDefaults.cardColors(containerColor = BiruIos)) {
             Column(Modifier.fillMaxWidth().padding(20.dp)) {
                 Text("Sahal Studio", color = Color.White, fontSize = 26.sp, fontWeight = FontWeight.Bold)
-                Text("Pekerja render GPU · v1.0.1", color = Color.White.copy(alpha = .85f), fontSize = 14.sp)
+                Text("Pekerja render GPU · v1.0.2", color = Color.White.copy(alpha = .85f), fontSize = 14.sp)
             }
         }
         Card(shape = RoundedCornerShape(16.dp),
@@ -144,7 +144,10 @@ fun WorkerScreen() {
                         String.format("%.1f", r.fps) + " fps, " +
                         String.format("%.1f", r.elapsedSec) + " detik, " +
                         String.format("%.2f", r.sizeBytes / 1048576.0) + " MB, " +
-                        r.samples + " sampel"
+                        r.samples + " sampel · " + r.captureMode +
+                        " · seek " + String.format("%.0f", r.seekMsPerFrame) +
+                        "ms capture " + String.format("%.0f", r.captureMsPerFrame) +
+                        "ms encode " + String.format("%.0f", r.encodeMsPerFrame) + "ms/frame"
                 } catch (e: Exception) {
                     status = "Render gagal: ${e.message}"
                 } finally { rendering = false }

@@ -14,7 +14,9 @@ data class RenderJob(
 
 data class RenderResult(
     val filePath: String, val frames: Int, val elapsedSec: Double,
-    val sizeBytes: Long, val samples: Int
+    val sizeBytes: Long, val samples: Int,
+    val seekMsPerFrame: Double = 0.0, val captureMsPerFrame: Double = 0.0,
+    val encodeMsPerFrame: Double = 0.0, val captureMode: String = ""
 ) {
     val fps: Double get() = if (elapsedSec > 0) frames / elapsedSec else 0.0
 }

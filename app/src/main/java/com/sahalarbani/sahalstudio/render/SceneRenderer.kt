@@ -2,6 +2,9 @@ package com.sahalarbani.sahalstudio.render
 
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.Canvas
+import android.graphics.Matrix
+import android.view.Choreographer
 import android.util.Base64
 import android.webkit.ConsoleMessage
 import android.webkit.WebChromeClient
@@ -68,7 +71,8 @@ class SceneRenderer(
                 override fun onReceivedError(
                     view: WebView?, request: WebResourceRequest?, error: WebResourceError?
                 ) {
-                    record("muat gagal: ${request?.url} ${error?.description}")
+                    val u = request?.url?.toString() ?: ""
+                    if (!u.contains("favicon")) record("muat gagal: $u ${error?.description}")
                 }
 
                 override fun onPageFinished(view: WebView?, url: String?) {
@@ -80,7 +84,7 @@ class SceneRenderer(
         check(done)
         // tunggu adegan siap (Three.js module selesai dieksekusi)
         repeat(150) {
-            if (eval("window.__ready===true") == "true") return
+            if (eval("window.__ready===true") == "true") { eval("window.renderFrame(0)"); return }
             kotlinx.coroutines.delay(100)
         }
         val detail = if (errors.isEmpty()) "tanpa error console"
@@ -95,35 +99,84 @@ class SceneRenderer(
             }
         }
 
+    private suspend fun nextFrame() = suspendCancellableCoroutine<Unit> { cont ->
+        Choreographer.getInstance().postFrameCallback { if (cont.isActive) cont.resume(Unit) }
+    }
+
     suspend fun render(job: RenderJob, outDir: File, onProgress: (Int, Int) -> Unit): RenderResult {
         outDir.mkdirs()
         val tmp = File(outDir, job.outputName() + ".tmp.mp4")
         val out = File(outDir, job.outputName())
         val encoder = Encoder(job, tmp)
         val startNs = System.nanoTime()
+        var seekNs = 0L; var captureNs = 0L; var encodeNs = 0L
+        var mode = "webview-draw-540"
+        // bitmap capture internal 540x960, upscale terjadi di surface encoder 720x1280
+        val capW = 540; val capH = 960
+        val bitmap = Bitmap.createBitmap(capW, capH, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(bitmap)
         try {
             encoder.start()
             for (frame in 0 until job.totalFrames) {
                 val t = job.frameTime(frame)
-                val raw = eval("window.renderFrame($t)")
-                val dataUrl = raw.trim('"').replace("\\/", "/")
-                val comma = dataUrl.indexOf(',')
-                check(comma > 0) { "frame $frame bukan data URL" }
-                val bytes = Base64.decode(dataUrl.substring(comma + 1), Base64.DEFAULT)
-                val bitmap = BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
-                    ?: error("frame $frame gagal didekode")
+                var mark = System.nanoTime()
+                if (mode == "dataurl-fallback") {
+                    val raw = eval("window.renderFrameDataUrl($t)")
+                    seekNs += System.nanoTime() - mark; mark = System.nanoTime()
+                    val dataUrl = raw.trim('"').replace("\\/", "/")
+                    val comma = dataUrl.indexOf(',')
+                    check(comma > 0) { "frame $frame bukan data URL" }
+                    val bytes = Base64.decode(dataUrl.substring(comma + 1), Base64.DEFAULT)
+                    val decoded = BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+                        ?: error("frame $frame gagal didekode")
+                    canvas.drawBitmap(decoded, null, android.graphics.Rect(0, 0, capW, capH), null)
+                    decoded.recycle()
+                    captureNs += System.nanoTime() - mark; mark = System.nanoTime()
+                } else {
+                    eval("window.renderFrame($t)")
+                    seekNs += System.nanoTime() - mark; mark = System.nanoTime()
+                    webView.invalidate(); nextFrame()
+                    canvas.drawColor(android.graphics.Color.BLACK)
+                    val m = Matrix()
+                    m.setScale(capW.toFloat() / webView.width.coerceAtLeast(1),
+                        capH.toFloat() / webView.height.coerceAtLeast(1))
+                    canvas.setMatrix(m); webView.draw(canvas); canvas.setMatrix(null)
+                    captureNs += System.nanoTime() - mark; mark = System.nanoTime()
+                    if (frame == 0) {
+                        // WebGL hardware layer kadang hitam di WebView.draw:
+                        // buktikan dari piksel, jatuh ke dataURL bila hitam.
+                        var bright = 0
+                        for (y in intArrayOf(capH/4, capH/2, capH*3/4))
+                            for (x in intArrayOf(capW/4, capW/2, capW*3/4))
+                                bright += android.graphics.Color.red(bitmap.getPixel(x, y))
+                        if (bright < 30) {
+                            mode = "dataurl-fallback"
+                            record("capture WebView.draw hitam, fallback dataURL 540")
+                            // ulangi frame 0 lewat jalur fallback
+                            val raw = eval("window.renderFrameDataUrl($t)")
+                            val dataUrl = raw.trim('"').replace("\\/", "/")
+                            val bytes = Base64.decode(dataUrl.substring(dataUrl.indexOf(',') + 1), Base64.DEFAULT)
+                            val decoded = BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+                                ?: error("frame 0 fallback gagal didekode")
+                            canvas.drawBitmap(decoded, null, android.graphics.Rect(0, 0, capW, capH), null)
+                            decoded.recycle()
+                        }
+                    }
+                }
                 encoder.drawFrame(bitmap)
-                bitmap.recycle()
+                encodeNs += System.nanoTime() - mark
                 onProgress(frame + 1, job.totalFrames)
             }
             encoder.finish()
         } catch (e: Exception) {
             tmp.delete(); throw e
-        }
+        } finally { bitmap.recycle() }
         val elapsed = (System.nanoTime() - startNs) / 1e9
         check(encoder.samples > 0) { "encoder tidak menghasilkan sampel" }
         if (out.exists()) out.delete()
         check(tmp.renameTo(out)) { "gagal mengganti nama hasil" }
-        return RenderResult(out.absolutePath, job.totalFrames, elapsed, out.length(), encoder.samples)
+        val n = job.totalFrames.toDouble()
+        return RenderResult(out.absolutePath, job.totalFrames, elapsed, out.length(), encoder.samples,
+            seekNs / 1e6 / n, captureNs / 1e6 / n, encodeNs / 1e6 / n, mode)
     }
 }

@@ -1,4 +1,4 @@
-<!doctype html><html><head><meta charset="utf-8"><style>
+<!doctype html><html><head><meta charset="utf-8"><link rel="icon" href="data:,"><style>
 html,body{margin:0;height:100%;overflow:hidden;background:#000}
 canvas{display:block;width:100vw;height:100vh}
 #vig{position:fixed;inset:0;pointer-events:none;background:radial-gradient(ellipse 92% 76% at 50% 46%,transparent 58%,rgba(20,8,24,.38) 92%,rgba(10,4,16,.72) 100%)}
@@ -8,8 +8,8 @@ canvas{display:block;width:100vw;height:100vh}
 <script type="module">
 import * as THREE from 'three';
 const renderer=new THREE.WebGLRenderer({antialias:true,preserveDrawingBuffer:true});
-renderer.setPixelRatio(1);renderer.setSize(720,1280);
-renderer.shadowMap.enabled=true;renderer.shadowMap.type=THREE.PCFSoftShadowMap;
+renderer.setPixelRatio(1);renderer.setSize(540,960,false);
+renderer.shadowMap.enabled=true;renderer.shadowMap.type=THREE.PCFShadowMap;
 renderer.toneMapping=THREE.NeutralToneMapping;renderer.toneMappingExposure=1.12;
 document.body.appendChild(renderer.domElement);
 const scene=new THREE.Scene();
@@ -381,5 +381,5 @@ function seek(t){
   renderer.render(scene,camera);
 }
 if(new URLSearchParams(location.search).has('noshadow'))renderer.shadowMap.enabled=false;
-window.__seek=seek;window.renderFrame=function(t){seek(t);return renderer.domElement.toDataURL('image/jpeg',0.92);};window.__ready=true;seek(0);
+window.__seek=seek;window.renderFrame=function(t){seek(t);return 'ok';};window.renderFrameDataUrl=function(t){seek(t);return renderer.domElement.toDataURL('image/jpeg',0.92);};window.__ready=true;seek(0);
 </script></body></html>

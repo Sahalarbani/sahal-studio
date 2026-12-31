@@ -22,7 +22,8 @@ class Encoder(private val job: RenderJob, outFile: File) {
     init {
         val format = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, job.width, job.height)
         format.setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
-        format.setInteger(MediaFormat.KEY_BIT_RATE, 8_000_000)
+        format.setInteger(MediaFormat.KEY_BIT_RATE, 6_000_000)
+        format.setInteger(MediaFormat.KEY_BITRATE_MODE, MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_CBR)
         format.setInteger(MediaFormat.KEY_FRAME_RATE, job.fps)
         format.setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 2)
         codec = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC)
