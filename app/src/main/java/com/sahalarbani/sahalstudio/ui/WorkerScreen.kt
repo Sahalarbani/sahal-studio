@@ -25,7 +25,12 @@ import androidx.core.content.FileProvider
 import androidx.webkit.WebViewAssetLoader
 import com.sahalarbani.sahalstudio.render.RenderJob
 import com.sahalarbani.sahalstudio.render.RenderResult
+import android.content.ClipData
+import android.content.ClipboardManager
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import com.sahalarbani.sahalstudio.BuildConfig
+import com.sahalarbani.sahalstudio.log.AppLog
 import com.sahalarbani.sahalstudio.render.SceneRenderer
 import com.sahalarbani.sahalstudio.update.UpdateChecker
 import com.sahalarbani.sahalstudio.update.UpdateInfo
@@ -46,6 +51,8 @@ fun WorkerScreen() {
     var update by remember { mutableStateOf<UpdateInfo?>(null) }
     var updateStatus by remember { mutableStateOf("Update: belum dicek") }
     var updating by remember { mutableStateOf(false) }
+    var showLog by remember { mutableStateOf(false) }
+    var logText by remember { mutableStateOf("") }
     var sceneFile by remember { mutableStateOf<File?>(null) }
     val scenesDir = remember { File(context.filesDir, "scenes").apply { mkdirs() } }
     val assetLoader = remember {
@@ -120,7 +127,13 @@ fun WorkerScreen() {
         }
     }
 
-    Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background).padding(16.dp),
+    LaunchedEffect(status) {
+        if (!status.matches(Regex("Render \\d+ dari \\d+ frame"))) AppLog.add(context, status)
+    }
+    LaunchedEffect(diag) { if (!diag.contains("memuat")) AppLog.add(context, diag) }
+    LaunchedEffect(updateStatus) { AppLog.add(context, updateStatus) }
+
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).background(MaterialTheme.colorScheme.background).padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Card(shape = RoundedCornerShape(20.dp),
             colors = CardDefaults.cardColors(containerColor = BiruIos)) {
@@ -211,6 +224,35 @@ fun WorkerScreen() {
             shape = RoundedCornerShape(14.dp)) {
             Text(if (updating) "Memproses update..." else
                 if (update != null) "Unduh & pasang update v${update!!.version}" else "Cek update")
+        }
+        OutlinedButton(onClick = {
+            showLog = !showLog
+            if (showLog) logText = AppLog.read(context)
+        }, modifier = Modifier.fillMaxWidth().height(48.dp), shape = RoundedCornerShape(14.dp)) {
+            Text(if (showLog) "Tutup log" else "Lihat log")
+        }
+        if (showLog) {
+            Card(shape = RoundedCornerShape(16.dp),
+                colors = CardDefaults.cardColors(containerColor = Color.White)) {
+                Column(Modifier.fillMaxWidth().padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("Log aplikasi", fontWeight = FontWeight.SemiBold)
+                    Text(logText, fontSize = 11.sp, color = Color.DarkGray,
+                        modifier = Modifier.fillMaxWidth().height(260.dp)
+                            .verticalScroll(rememberScrollState()))
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedButton(onClick = {
+                            val cm = context.getSystemService(ClipboardManager::class.java)
+                            cm?.setPrimaryClip(ClipData.newPlainText("Sahal Studio log", AppLog.read(context)))
+                            status = "Log disalin ke clipboard"
+                        }, modifier = Modifier.weight(1f)) { Text("Salin log") }
+                        OutlinedButton(onClick = {
+                            AppLog.clear(context); logText = AppLog.read(context)
+                            status = "Log dihapus"
+                        }, modifier = Modifier.weight(1f)) { Text("Hapus log") }
+                    }
+                }
+            }
         }
         result?.let { r ->
             OutlinedButton(onClick = {

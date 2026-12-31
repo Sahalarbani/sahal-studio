@@ -38,3 +38,6 @@ seek 327ms v1.0.2 ikut kena cap Balanced, terbukti dari log+sysfs.
 Cara performance: tambah baris com.sahalarbani.sahalstudio ke
 /data/adb/modules/helio_g35_optimizer/game_list.txt (belum diubah,
 menunggu izin user).
+Menu log v1.0.3: status/diagnostik/error JS/timing/update masuk log
+tersimpan filesDir/app.log (maks 256KB, progres per frame tidak dicatat),
+tombol Lihat log, Salin log (clipboard), Hapus log.
